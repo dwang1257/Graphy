@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GraphModel } from "../types.js";
-import { graphForm, graphLabel, parseGraph } from "./graph.js";
+import { graphForm, graphLabel, isAdjacencyList, parseGraph } from "./graph.js";
 
 function summary(model: GraphModel) {
   return {
@@ -26,6 +26,15 @@ describe("graphForm", () => {
     expect(graphForm([[2147483647, -1], [0, 5]], { name: "rooms" })).toBeUndefined();
     expect(graphForm([1, 2, 3])).toBeUndefined();
   });
+
+  it("does not read triangles or brick rows as adjacency lists", () => {
+    expect(isAdjacencyList([[1], [2, 3], [1, 1, 1]])).toBe(false);
+    expect(isAdjacencyList([[1], [1, 1], [1, 2, 1]])).toBe(false);
+    expect(isAdjacencyList([[1], [2, 0], [0, 1, 3], [1, 2, 0, 3]])).toBe(false);
+    expect(isAdjacencyList([[1, 2, 2, 1], [3, 1, 2], [1, 3, 2], [2, 4], [3, 1, 2], [1, 3, 1, 1]])).toBe(false);
+    expect(isAdjacencyList([[1, 2], [3], [3], []])).toBe(true);
+    expect(isAdjacencyList([[2, 3], [1], [1]])).toBe(true);
+  });
 });
 
 describe("parseGraph", () => {
@@ -37,16 +46,36 @@ describe("parseGraph", () => {
     });
   });
 
-  it("switches to 1-indexed labels when an endpoint equals the count", () => {
+  it("switches to 1-indexed labels when no endpoint is 0", () => {
     expect(summary(parseGraph([[1, 3], [2, 3]], "b", { name: "trust", count: 3 })).nodes).toEqual(["b0:1", "b1:2", "b2:3"]);
+    expect(summary(parseGraph([[1, 2, 1], [2, 3, 4]], "b", { name: "times", count: 4 })).nodes).toEqual(["b0:1", "b1:2", "b2:3", "b3:4"]);
+    expect(summary(parseGraph([[0, 1]], "b", { name: "edges", count: 3 })).nodes).toEqual(["b0:0", "b1:1", "b2:2"]);
   });
 
-  it("labels weighted edges and merges undirected duplicates", () => {
-    expect(summary(parseGraph([[0, 1, 5], [1, 0, 5], [1, 2, 7]], "a", { name: "edges" }))).toEqual({
+  it("guesses the index base from endpoints, then from the parameter name", () => {
+    const nodes = (edges: number[][], name: string, count: number) => summary(parseGraph(edges, "a", { name, count })).nodes.map((node) => node.split(":")[1]);
+
+    expect(nodes([[1, 2], [2, 3]], "edges", 4)).toEqual(["0", "1", "2", "3"]);
+    expect(nodes([[1, 2], [3, 4]], "edges", 5)).toEqual(["0", "1", "2", "3", "4"]);
+    expect(nodes([[2, 1, 1], [2, 3, 1], [3, 4, 1]], "times", 4)).toEqual(["1", "2", "3", "4"]);
+    expect(nodes([[1, 2, 1]], "times", 3)).toEqual(["1", "2", "3"]);
+    expect(nodes([], "trust", 2)).toEqual(["1", "2"]);
+    expect(nodes([], "prerequisites", 2)).toEqual(["0", "1"]);
+  });
+
+  it("keeps parallel edges and their weights", () => {
+    expect(summary(parseGraph([[0, 1, 5], [1, 0, 3], [1, 2, 7]], "a", { name: "edges" }))).toEqual({
       directed: false,
       nodes: ["a0:0", "a1:1", "a2:2"],
-      edges: ["a0-a1:5", "a1-a2:7"],
+      edges: ["a0-a1:5", "a1-a0:3", "a1-a2:7"],
     });
+    expect(summary(parseGraph([["JFK", "KUL"], ["JFK", "NRT"], ["NRT", "JFK"], ["JFK", "KUL"]], "a", { name: "tickets" })).edges)
+      .toEqual(["a0>a1", "a0>a2", "a2>a0", "a0>a1"]);
+  });
+
+  it("draws Flower Planting paths undirected and Destination City paths directed", () => {
+    expect(parseGraph([[1, 2], [2, 3], [3, 1]], "a", { name: "paths", count: 3 }).directed).toBe(false);
+    expect(parseGraph([["London", "New York"], ["New York", "Lima"]], "a", { name: "paths" }).directed).toBe(true);
   });
 
   it("uses string labels in first-seen order", () => {
@@ -72,6 +101,9 @@ describe("parseGraph", () => {
   });
 
   it("matches labels the way the tracer prints them", () => {
-    expect(graphLabel("New York, NY")).toBe("New_York__NY");
+    expect(graphLabel("New York, NY")).toBe("New%20York%2C%20NY");
+    expect(graphLabel("a=b%\t\u{E000}")).toBe("a%3Db%25%09%E000");
+    expect(graphLabel("abcdefghijklX")).not.toBe(graphLabel("abcdefghijklY"));
+    expect(graphLabel("a b")).not.toBe(graphLabel("a_b"));
   });
 });

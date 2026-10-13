@@ -1,5 +1,6 @@
-import { DEFAULT_SETTINGS, asRecord, withDefaults, type Settings } from "./schema.js";
-import { extractImages, mergeImages, sameImages, sanitizeImageAssets, stripImages, type ImageAssets } from "./split.js";
+import { DEFAULT_SETTINGS, asRecord, withDefaults, type Settings, type ThemeMode } from "./schema.js";
+import { withLibrary } from "./library.js";
+import { encodeImageAssets, extractImages, mergeImages, sameImages, sanitizeImageAssets, stripImages, type ImageAssets } from "./split.js";
 import { isStructureKind, type StructureKind } from "../core/types.js";
 
 const SYNC_KEY = "graphy.settings";
@@ -9,8 +10,8 @@ const OVERRIDE_KEY = "graphy.overrides";
 const REVIEW_HIDDEN_KEY = "graphy.reviewHidden";
 
 export interface PanelState {
-  x: number;
-  y: number;
+  left: number;
+  bottom: number;
   width: number;
   height: number;
   open: boolean;
@@ -18,8 +19,8 @@ export interface PanelState {
 }
 
 export const DEFAULT_PANEL: PanelState = {
-  x: -1,
-  y: -1,
+  left: 16,
+  bottom: 56,
   width: 460,
   height: 520,
   open: false,
@@ -33,8 +34,8 @@ function finiteNumber(value: unknown, fallback: number): number {
 function sanitizePanelState(stored: unknown): PanelState {
   const raw = asRecord(stored);
   return {
-    x: finiteNumber(raw.x, DEFAULT_PANEL.x),
-    y: finiteNumber(raw.y, DEFAULT_PANEL.y),
+    left: finiteNumber(raw.left, DEFAULT_PANEL.left),
+    bottom: finiteNumber(raw.bottom, DEFAULT_PANEL.bottom),
     width: finiteNumber(raw.width, DEFAULT_PANEL.width),
     height: finiteNumber(raw.height, DEFAULT_PANEL.height),
     open: raw.open === true,
@@ -89,7 +90,7 @@ export async function loadSettings(): Promise<Settings> {
     let settings = withDefaults(syncBag[SYNC_KEY]);
     if (Object.hasOwn(localBag, IMAGES_KEY)) {
       storedImages = sanitizeImageAssets(localBag[IMAGES_KEY]);
-      settings = mergeImages(settings, storedImages);
+      settings = withLibrary(mergeImages(settings, storedImages));
     }
     if (Object.hasOwn(syncBag, SYNC_KEY)) lastSyncJson = compactJson(settings);
     return settings;
@@ -98,12 +99,12 @@ export async function loadSettings(): Promise<Settings> {
   }
 }
 
-export async function loadAutoOpen(): Promise<boolean> {
+export async function readThemeMode(): Promise<ThemeMode> {
   try {
-    const syncBag = await chrome.storage.sync.get(SYNC_KEY);
-    return withDefaults(syncBag[SYNC_KEY]).autoOpen;
+    const bag = await chrome.storage.sync.get(SYNC_KEY);
+    return withDefaults(bag[SYNC_KEY]).mode;
   } catch {
-    return DEFAULT_SETTINGS.autoOpen;
+    return DEFAULT_SETTINGS.mode;
   }
 }
 
@@ -111,7 +112,7 @@ async function writeImages(images: ImageAssets): Promise<void> {
   if (storedImages && sameImages(storedImages, images)) return;
   const previous = storedImages;
   storedImages = images;
-  const ok = await settle(() => chrome.storage.local.set({ [IMAGES_KEY]: images }));
+  const ok = await settle(() => chrome.storage.local.set({ [IMAGES_KEY]: encodeImageAssets(images) }));
   if (!ok && storedImages === images) storedImages = previous;
 }
 
@@ -149,7 +150,7 @@ export function onSettingsChanged(handler: (update: SettingsUpdate) => void): ()
       const images = sanitizeImageAssets(imagesChange.newValue);
       if (storedImages && sameImages(storedImages, images)) return;
       storedImages = images;
-      handler((prev) => mergeImages(prev, images));
+      handler((prev) => withLibrary(mergeImages(prev, images)));
       return;
     }
     const syncChange = area === "sync" ? changes[SYNC_KEY] : undefined;
@@ -165,13 +166,17 @@ export function onSettingsChanged(handler: (update: SettingsUpdate) => void): ()
   return () => chrome.storage.onChanged.removeListener(listener);
 }
 
-export async function loadPanelState(): Promise<PanelState> {
+export async function readPanelState(): Promise<PanelState | null> {
   try {
     const bag = await chrome.storage.local.get(LOCAL_KEY);
-    return sanitizePanelState(bag[LOCAL_KEY]);
+    return Object.hasOwn(bag, LOCAL_KEY) ? sanitizePanelState(bag[LOCAL_KEY]) : null;
   } catch {
     return { ...DEFAULT_PANEL };
   }
+}
+
+export async function loadPanelState(): Promise<PanelState> {
+  return (await readPanelState()) ?? { ...DEFAULT_PANEL };
 }
 
 export async function savePanelState(state: PanelState): Promise<void> {

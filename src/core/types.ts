@@ -1,10 +1,12 @@
 export type StructureKind =
   | "binary-tree"
+  | "nary-tree"
   | "linked-list"
+  | "random-list"
   | "matrix"
   | "graph";
 
-export const STRUCTURE_KINDS: readonly StructureKind[] = ["binary-tree", "linked-list", "matrix", "graph"];
+export const STRUCTURE_KINDS: readonly StructureKind[] = ["binary-tree", "nary-tree", "linked-list", "random-list", "matrix", "graph"];
 
 export function isStructureKind(value: unknown): value is StructureKind {
   return typeof value === "string" && STRUCTURE_KINDS.includes(value as StructureKind);
@@ -16,6 +18,8 @@ export interface NodeLinks {
   left?: string;
   right?: string;
   next?: string;
+  random?: string;
+  children?: string[];
 }
 
 export type Links = Record<string, NodeLinks>;
@@ -37,7 +41,7 @@ export interface GNode {
   matrix?: MatrixData;
 }
 
-export type EdgeRole = "normal" | "spine" | "null" | "cycle";
+export type EdgeRole = "normal" | "spine" | "null" | "cycle" | "random";
 
 export interface GEdge {
   from: string;
@@ -76,7 +80,9 @@ export interface GraphModel {
 
 export const KIND_LABELS: Record<StructureKind, string> = {
   "binary-tree": "Binary tree",
+  "nary-tree": "N-ary tree",
   "linked-list": "Linked list",
+  "random-list": "Random pointer list",
   matrix: "Grid",
   graph: "Graph",
 };

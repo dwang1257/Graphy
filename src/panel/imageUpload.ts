@@ -1,12 +1,9 @@
-import { THEME_MODES, type Settings } from "../settings/schema.js";
+import { IMAGE_SLOTS, THEMES, type ImageSlot, type Settings } from "../settings/schema.js";
 
-export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-export const MAX_IMAGE_DIMENSION = 4096;
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_IMAGE_DIMENSION = 8192;
+export const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/bmp"];
 export const UPLOAD_ERROR = "Graphy could not read that image. Try another image file.";
-
-const IMAGE_SLOTS = ["backgroundImage", "nodeBackgroundImage"] as const;
-
-export type ImageSlot = (typeof IMAGE_SLOTS)[number];
 
 export interface ImageBudget {
   dimension: number;
@@ -51,11 +48,17 @@ function readBlob(file: Blob): Promise<string> {
 
 const browserPlatform: ImageUploadPlatform = {
   async decode(file): Promise<ImageDimensions> {
-    const bitmap = await createImageBitmap(file);
+    const url = URL.createObjectURL(file);
     try {
-      return { width: bitmap.width, height: bitmap.height };
+      const image = new Image();
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = reject;
+        image.src = url;
+      });
+      return { width: image.naturalWidth, height: image.naturalHeight };
     } finally {
-      bitmap.close();
+      URL.revokeObjectURL(url);
     }
   },
   async encode(file, size, quality): Promise<string> {
@@ -117,11 +120,15 @@ export async function readImageDataUrl(
   slot: ImageSlot,
   platform: ImageUploadPlatform = browserPlatform,
 ): Promise<string> {
-  if (!file.type.toLowerCase().startsWith("image/")) {
+  const type = file.type.toLowerCase();
+  if (!type.startsWith("image/")) {
     throw new Error("Choose an image file.");
   }
+  if (!ACCEPTED_IMAGE_TYPES.includes(type)) {
+    throw new Error("Choose a PNG, JPEG, WebP, GIF, AVIF, or BMP image.");
+  }
   if (file.size > MAX_IMAGE_BYTES) {
-    throw new Error("Image must be 4 MB or smaller.");
+    throw new Error("Image must be 20 MB or smaller.");
   }
 
   let dimensions: ImageDimensions;
@@ -136,7 +143,7 @@ export async function readImageDataUrl(
     dimensions.width <= 0 ||
     dimensions.height <= 0
   ) {
-    throw new Error("Image dimensions must be 4096 × 4096 pixels or smaller.");
+    throw new Error("Image dimensions must be 8192 × 8192 pixels or smaller.");
   }
 
   try {
@@ -162,18 +169,30 @@ export async function compactSettingsImages(
   platform: ImageUploadPlatform = browserPlatform,
 ): Promise<Settings> {
   let next = settings;
-  for (const mode of THEME_MODES) {
-    for (const slot of IMAGE_SLOTS) {
-      const url = next[mode][slot];
-      if (!url) continue;
-      let compacted: string;
+  for (const slot of IMAGE_SLOTS) {
+    const urls = new Set(settings.library[slot]);
+    for (const mode of THEMES) {
+      const url = settings[mode][slot];
+      if (url) urls.add(url);
+    }
+    const compacted = new Map<string, string>();
+    for (const url of urls) {
       try {
-        compacted = await compactImageDataUrl(url, slot, platform);
+        const smaller = await compactImageDataUrl(url, slot, platform);
+        if (smaller !== url) compacted.set(url, smaller);
       } catch {
         continue;
       }
-      if (compacted === url) continue;
-      next = { ...next, [mode]: { ...next[mode], [slot]: compacted } };
+    }
+    if (compacted.size === 0) continue;
+    const swap = (url: string): string => compacted.get(url) ?? url;
+    next = {
+      ...next,
+      library: { ...next.library, [slot]: next.library[slot].map(swap) },
+    };
+    for (const mode of THEMES) {
+      const url = next[mode][slot];
+      if (url) next = { ...next, [mode]: { ...next[mode], [slot]: swap(url) } };
     }
   }
   return next;

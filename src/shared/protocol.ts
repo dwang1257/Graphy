@@ -1,3 +1,5 @@
+import type { Theme } from "../settings/schema.js";
+
 export const PAGE_CHANNEL = "graphy:page";
 export const PANEL_CHANNEL = "graphy:panel";
 export const MAX_SNAPSHOT_CASES = 64;
@@ -14,6 +16,7 @@ export const MAX_PARAM_FIELD_LENGTH = 128;
 export interface SnapshotParam {
   name: string;
   type: string;
+  nary?: boolean;
 }
 
 export interface Snapshot {
@@ -54,7 +57,8 @@ export function pageClearMessage(): Extract<PageMessage, { type: "clear" }> {
 export type ToPanel =
   | { channel: typeof PANEL_CHANNEL; type: "snapshot"; payload: Snapshot }
   | { channel: typeof PANEL_CHANNEL; type: "clear" }
-  | { channel: typeof PANEL_CHANNEL; type: "shrunk"; shrunk: boolean };
+  | { channel: typeof PANEL_CHANNEL; type: "shrunk"; shrunk: boolean }
+  | { channel: typeof PANEL_CHANNEL; type: "theme"; theme: Theme };
 
 export type FromPanel =
   | { channel: typeof PANEL_CHANNEL; type: "ready" }
@@ -78,7 +82,9 @@ function isStringArray(value: unknown, maxItems: number, maxLength: number): val
 export function isSnapshotParam(value: unknown): value is SnapshotParam {
   if (typeof value !== "object" || value === null) return false;
   const param = value as Record<string, unknown>;
-  return isBoundedString(param.name, MAX_PARAM_FIELD_LENGTH, true) && isBoundedString(param.type, MAX_PARAM_FIELD_LENGTH, true);
+  return isBoundedString(param.name, MAX_PARAM_FIELD_LENGTH, true)
+    && isBoundedString(param.type, MAX_PARAM_FIELD_LENGTH, true)
+    && (param.nary === undefined || param.nary === true);
 }
 
 function isParams(value: unknown): value is SnapshotParam[] {
@@ -146,6 +152,8 @@ export function isToPanel(data: unknown): data is ToPanel {
       return true;
     case "shrunk":
       return typeof data.shrunk === "boolean";
+    case "theme":
+      return data.theme === "light" || data.theme === "dark";
     default:
       return false;
   }

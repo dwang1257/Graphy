@@ -4,20 +4,36 @@ import { MAX_STDOUT_CASES, MAX_STDOUT_LENGTH } from "../shared/protocol.js";
 import { extractRunStdout, extractRunStdoutByCase } from "./runResult.js";
 
 describe("run stdout extraction", () => {
-  it("rejects oversized stdout strings", () => {
-    expect(extractRunStdout({ std_output: "x".repeat(MAX_STDOUT_LENGTH + 1) })).toBeUndefined();
+  it("cuts off oversized stdout strings", () => {
+    expect(extractRunStdout({ std_output: "x".repeat(MAX_STDOUT_LENGTH + 1) })).toHaveLength(MAX_STDOUT_LENGTH - 2);
   });
 
   it("bounds joined stdout lines including separators", () => {
     const half = "x".repeat(MAX_STDOUT_LENGTH / 2);
     expect(extractRunStdout({ code_output: [half, half.slice(1)] })).toHaveLength(MAX_STDOUT_LENGTH);
-    expect(extractRunStdout({ code_output: [half, half] })).toBeUndefined();
+    expect(extractRunStdout({ code_output: [half, half] })?.length).toBeLessThanOrEqual(MAX_STDOUT_LENGTH);
+  });
+
+  it("keeps an oversized joined trace cut off at a step boundary", () => {
+    const big = `\u{E000}1 ${"@p=1 ".repeat(MAX_STDOUT_LENGTH / 4)}`;
+    const text = extractRunStdout({ code_output: [`\u{E000}0 @p=0`, big] });
+    expect(text?.length).toBeLessThanOrEqual(MAX_STDOUT_LENGTH);
+    expect(text?.startsWith(`\u{E000}0 @p=0\n\u{E000}1 @p=1`)).toBe(true);
+    expect(text?.endsWith(" @p=1 ~")).toBe(true);
   });
 
   it("rejects oversized stdout case arrays", () => {
     expect(extractRunStdoutByCase({
       std_output_list: Array.from({ length: MAX_STDOUT_CASES + 1 }, () => "ok"),
     })).toBeUndefined();
+  });
+
+  it("cuts off only the stdout case that is too large", () => {
+    const big = `\u{E000}0 ${"@p=1 ".repeat(MAX_STDOUT_LENGTH / 4)}`;
+    const cases = extractRunStdoutByCase({ std_output_list: ["ok", big] });
+    expect(cases?.[0]).toBe("ok");
+    expect(cases?.[1]?.length).toBeLessThanOrEqual(MAX_STDOUT_LENGTH);
+    expect(cases?.[1]?.endsWith(" @p=1 ~")).toBe(true);
   });
 
   it("rejects non-string stdout entries", () => {

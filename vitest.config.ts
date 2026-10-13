@@ -6,14 +6,7 @@ export default defineConfig({
     jsx: { runtime: "automatic", importSource: "preact" },
   },
   test: {
-    exclude: [
-      "**/node_modules/**",
-      "**/node_modules.nosync/**",
-      "**/node_modules.icloud-trash/**",
-      "**/dist/**",
-      "**/.worktrees/**",
-      "**/scripts/**",
-    ],
+    include: ["src/**/*.test.{ts,tsx}", "harness/**/*.test.ts"],
     pool: "threads",
   },
 });

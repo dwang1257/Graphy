@@ -1,11 +1,19 @@
 export interface SigParam {
   type: string;
   name: string;
+  random?: boolean;
+  nary?: boolean;
 }
 
 export interface Signature {
   method: string;
   params: SigParam[];
+}
+
+export const OPAQUE_TYPE = "opaque";
+
+export function isOpaque(signature: Signature | null): boolean {
+  return signature?.params.some((param) => param.type === OPAQUE_TYPE) ?? false;
 }
 
 type Lang =
@@ -40,7 +48,7 @@ export function parseSignature(code: string, lang: string): Signature | null {
     if (SKIP_METHODS.has(candidate.method)) continue;
     const params = candidate.params.filter((p) => p.name !== "self");
     if (params.length === 0 || !params.every((p) => IDENTIFIER.test(p.name))) continue;
-    return { method: candidate.method, params: withJsDocTypes(params, code) };
+    return { method: candidate.method, params: withNodeLinks(withJsDocTypes(params, code), code) };
   }
   return null;
 }
@@ -105,7 +113,7 @@ const TRAILING_NAME = /([A-Za-z_]\w*)\s*$/;
 const COLON_TYPED = new Set<Lang>(["python", "python3", "typescript", "swift", "kotlin", "scala", "rust"]);
 
 function splitTypeAndName(param: string, lang: Lang): SigParam {
-  const text = param.replace(/=.*$/, "").trim();
+  const text = (lang === "php" ? param.replaceAll("$", "") : param).replace(/=.*$/, "").trim();
 
   if (COLON_TYPED.has(lang)) {
     const colon = text.indexOf(":");
@@ -126,14 +134,24 @@ function splitTypeAndName(param: string, lang: Lang): SigParam {
   return { type: type.replace(/[&\s]+$/, "").trim(), name };
 }
 
-const JSDOC_PARAM = /@param\s*\{([^}]+)\}\s*(\w+)/g;
+const JSDOC_PARAM = /@param\s*(?:\{([^}]+)\}\s*|([\w\[\]<>]+)\s+\$)(\w+)/g;
 
 function withJsDocTypes(params: SigParam[], code: string): SigParam[] {
   if (params.every((p) => p.type !== "")) return params;
   const types = new Map<string, string>();
-  for (const match of code.matchAll(JSDOC_PARAM)) types.set(match[2]!, match[1]!);
+  for (const match of code.matchAll(JSDOC_PARAM)) types.set(match[3]!, (match[1] ?? match[2])!);
   if (types.size === 0) return params;
   return params.map((p) => (p.type ? p : { ...p, type: types.get(p.name) ?? "" }));
+}
+
+const RANDOM_LINK = /(?:\.|\$|:)random\b|\brandom\s*[:;]|\bRandom\s+\*/;
+const NEXT_LINK = /\bnext\b/i;
+const NARY_CHILDREN = /\bchildren\b/i;
+
+function withNodeLinks(params: SigParam[], code: string): SigParam[] {
+  const random = RANDOM_LINK.test(code) && NEXT_LINK.test(code);
+  const nary = NARY_CHILDREN.test(code);
+  return random || nary ? params.map((p) => ({ ...p, ...(random && { random }), ...(nary && { nary }) })) : params;
 }
 
 function stripComments(code: string, lang: string): string {

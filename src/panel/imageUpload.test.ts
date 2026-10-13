@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS, type Settings } from "../settings/schema.js";
 import {
@@ -48,6 +48,10 @@ function platform(options: {
 }
 
 describe("readImageDataUrl", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("rejects non-image MIME types before decoding", async () => {
     const browser = platform({});
 
@@ -57,12 +61,28 @@ describe("readImageDataUrl", () => {
     expect(browser.decode).not.toHaveBeenCalled();
   });
 
+  it("rejects SVG and other image types the canvas cannot decode", async () => {
+    const browser = platform({});
+
+    await expect(readImageDataUrl(file({ type: "image/svg+xml" }), "backgroundImage", browser)).rejects.toThrow(
+      "Choose a PNG, JPEG, WebP, GIF, AVIF, or BMP image.",
+    );
+    expect(browser.decode).not.toHaveBeenCalled();
+  });
+
+  it("downscales a large phone photo instead of rejecting it", async () => {
+    const browser = platform({ width: 5712, height: 4284 });
+
+    await expect(readImageDataUrl(file({ type: "image/jpeg", size: 6 * 1024 * 1024 }), "backgroundImage", browser)).resolves.toMatch(/^data:/);
+    expect(browser.encode.mock.calls[0]?.[1]).toEqual({ width: 2048, height: 1536 });
+  });
+
   it("rejects oversized files before decoding", async () => {
     const browser = platform({});
 
     await expect(
       readImageDataUrl(file({ size: MAX_IMAGE_BYTES + 1 }), "backgroundImage", browser),
-    ).rejects.toThrow("Image must be 4 MB or smaller.");
+    ).rejects.toThrow("Image must be 20 MB or smaller.");
     expect(browser.decode).not.toHaveBeenCalled();
   });
 
@@ -70,9 +90,34 @@ describe("readImageDataUrl", () => {
     const browser = platform({ width: MAX_IMAGE_DIMENSION + 1, height: 100 });
 
     await expect(readImageDataUrl(file(), "backgroundImage", browser)).rejects.toThrow(
-      "Image dimensions must be 4096 × 4096 pixels or smaller.",
+      "Image dimensions must be 8192 × 8192 pixels or smaller.",
     );
     expect(browser.readAsDataUrl).not.toHaveBeenCalled();
+  });
+
+  it("reads dimensions without decoding the full image", async () => {
+    const createImageBitmap = vi.fn();
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("createImageBitmap", createImageBitmap);
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:upload", revokeObjectURL });
+    vi.stubGlobal(
+      "Image",
+      class {
+        naturalWidth = MAX_IMAGE_DIMENSION + 1;
+        naturalHeight = 100;
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(_url: string) {
+          queueMicrotask(() => this.onload?.());
+        }
+      },
+    );
+
+    await expect(readImageDataUrl(file(), "backgroundImage")).rejects.toThrow(
+      "Image dimensions must be 8192 × 8192 pixels or smaller.",
+    );
+    expect(createImageBitmap).not.toHaveBeenCalled();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:upload");
   });
 
   it("keeps a small image that already fits its slot untouched", async () => {
@@ -174,11 +219,12 @@ describe("compactSettingsImages", () => {
 
   it("replaces only oversized images and keeps an image whose compaction fails", async () => {
     const huge = dataUrl(3_000_000);
+    const other = `${dataUrl(3_000_000)}x`;
     const browser = platform({ width: 3000, height: 3000 });
     browser.decode.mockRejectedValueOnce(new Error("decode failed"));
     const settings = withImages(
       { backgroundImage: huge, nodeBackgroundImage: "data:image/png;base64,small" },
-      { backgroundImage: huge },
+      { backgroundImage: other },
     );
 
     const next = await compactSettingsImages(settings, browser);
@@ -186,5 +232,23 @@ describe("compactSettingsImages", () => {
     expect(next.light.backgroundImage).toBe(huge);
     expect(next.light.nodeBackgroundImage).toBe("data:image/png;base64,small");
     expect(next.dark.backgroundImage!.length).toBeLessThanOrEqual(IMAGE_BUDGETS.backgroundImage.chars);
+  });
+
+  it("compacts a recent image once and keeps every theme pointing at the compacted copy", async () => {
+    const huge = dataUrl(3_000_000);
+    const browser = platform({ width: 3000, height: 3000 });
+    const settings: Settings = {
+      ...withImages({ backgroundImage: huge }, { backgroundImage: huge }),
+      library: { backgroundImage: ["data:image/png;base64,small", huge], nodeBackgroundImage: [] },
+    };
+
+    const next = await compactSettingsImages(settings, browser);
+
+    const compacted = next.library.backgroundImage[1];
+    expect(compacted).not.toBe(huge);
+    expect(next.library.backgroundImage[0]).toBe("data:image/png;base64,small");
+    expect(next.light.backgroundImage).toBe(compacted);
+    expect(next.dark.backgroundImage).toBe(compacted);
+    expect(browser.decode).toHaveBeenCalledTimes(1);
   });
 });

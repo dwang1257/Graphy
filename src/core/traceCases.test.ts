@@ -19,6 +19,12 @@ describe("traceTextForCase", () => {
     expect(traceTextForCase(source, 3)).toBe("");
   });
 
+  it("skips user lines that contain the sentinel", () => {
+    expect(traceTextForCase({ stdoutByCase: [`x${S}y weird\n${S}0 1\n`] }, 0)).toBe(`${S}0 1`);
+    expect(traceTextForCase({ stdoutByCase: [`x${S}y\n#graphy visit 3`] }, 0)).toBe(`x${S}y\n#graphy visit 3`);
+    expect(traceTextForCase({ stdout: `x${S}y\n${S}1 2` }, 1)).toBe(`${S}1 2`);
+  });
+
   it("picks the trace by case number from joined stdout", () => {
     const stdout = `print 0\n${S}0 a\nprint 2\n${S}2 c`;
     expect(traceTextForCase({ stdout }, 0)).toBe(`${S}0 a`);

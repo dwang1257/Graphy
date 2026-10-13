@@ -17,13 +17,15 @@
   opacity: 0.3;
 }
 
-.viewport svg :is(g.node, a)[data-graphy-state~="visited"]:not([data-graphy-state~="current"])[data-graphy-tone="light"] :is(ellipse, polygon, circle, rect, path),
-.viewport svg :is(g.node, a)[data-graphy-state~="current"][data-graphy-tone="light"] :is(ellipse, polygon, circle, rect, path)[fill^="url"] {
+.viewport svg :is(g.node, a)[data-graphy-state~="visited"]:not([data-graphy-state~="current"]) :is(ellipse, polygon, circle, rect, path)[data-graphy-fill$="Fill"]:not([fill^="url"]) {
+  fill: var(--color-visited);
+}
+
+.viewport svg :is(g.node, a):is([data-graphy-state~="visited"], [data-graphy-state~="current"])[data-graphy-tone="light"] :is(ellipse, polygon, circle, rect, path)[fill^="url"] {
   filter: brightness(var(--visited-shade));
 }
 
-.viewport svg :is(g.node, a)[data-graphy-state~="visited"]:not([data-graphy-state~="current"])[data-graphy-tone="dark"] :is(ellipse, polygon, circle, rect, path),
-.viewport svg :is(g.node, a)[data-graphy-state~="current"][data-graphy-tone="dark"] :is(ellipse, polygon, circle, rect, path)[fill^="url"] {
+.viewport svg :is(g.node, a):is([data-graphy-state~="visited"], [data-graphy-state~="current"])[data-graphy-tone="dark"] :is(ellipse, polygon, circle, rect, path)[fill^="url"] {
   filter: brightness(var(--visited-lift));
 }
 

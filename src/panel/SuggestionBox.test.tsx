@@ -111,6 +111,23 @@ describe("SuggestionBox", () => {
     expect(button("Send").disabled).toBe(false);
   });
 
+  it("shows a character counter near the limit and marks it when full", async () => {
+    await click(await mount());
+    const count = () => container.querySelector<HTMLElement>(".suggest-count");
+
+    await type("a".repeat(1599));
+    expect(count()).toBeNull();
+
+    await type("a".repeat(1600));
+    expect(count()?.textContent).toBe("1600/2000");
+    expect(count()?.hasAttribute("data-full")).toBe(false);
+    expect(field().getAttribute("aria-describedby")).toBe(count()?.id);
+
+    await type("a".repeat(2000));
+    expect(count()?.textContent).toBe("2000/2000");
+    expect(count()?.hasAttribute("data-full")).toBe(true);
+  });
+
   it("selects one kind at a time and deselects on a second click", async () => {
     await click(await mount());
     const feature = button("Feature");

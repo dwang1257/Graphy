@@ -99,6 +99,21 @@ describe("ReviewLink", () => {
     expect(prompt()).toBeNull();
   });
 
+  it("reports its expanded state and returns focus to the star on Escape", async () => {
+    const link = (await mount())!;
+    expect(link.getAttribute("aria-expanded")).toBe("false");
+    await press(link);
+    expect(link.getAttribute("aria-expanded")).toBe("true");
+    button("Close").focus();
+
+    await act(async () => {
+      document.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape" }) as unknown as Event);
+    });
+    expect(prompt()).toBeNull();
+    expect(link.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(link);
+  });
+
   it("waits for the panel to expand before showing the prompt", async () => {
     await press((await mount(true))!);
     expect(prompt()).toBeNull();

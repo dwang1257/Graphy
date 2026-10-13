@@ -57,6 +57,14 @@ describe("snapshot validation", () => {
     })).toBe(true);
   });
 
+  it("accepts only a true N-ary flag on metadata params", () => {
+    const message = (nary: unknown) => ({ channel: PAGE_CHANNEL, type: "snapshot", payload: { ...validSnapshot, params: [{ name: "root", type: "integer", nary }] } });
+    expect(isPageMessage(message(true))).toBe(true);
+    expect(isPageMessage(message(undefined))).toBe(true);
+    expect(isPageMessage(message(false))).toBe(false);
+    expect(isPageMessage(message("yes"))).toBe(false);
+  });
+
   it("rejects snapshots that still use a single input string", () => {
     expect(
       isPageMessage({
@@ -154,5 +162,15 @@ describe("panel messages", () => {
 
   it("rejects clear, which only flows toward the panel", () => {
     expect(isPanelMessage({ channel: "graphy:panel", type: "clear" })).toBe(false);
+  });
+});
+
+describe("theme messages", () => {
+  it("accepts only light or dark page themes toward the panel", () => {
+    expect(isToPanel({ channel: "graphy:panel", type: "theme", theme: "dark" })).toBe(true);
+    expect(isToPanel({ channel: "graphy:panel", type: "theme", theme: "light" })).toBe(true);
+    expect(isToPanel({ channel: "graphy:panel", type: "theme", theme: "auto" })).toBe(false);
+    expect(isToPanel({ channel: "graphy:panel", type: "theme" })).toBe(false);
+    expect(isPanelMessage({ channel: "graphy:panel", type: "theme", theme: "dark" })).toBe(false);
   });
 });

@@ -1,6 +1,8 @@
 import { emptyModel, type GraphModel, type MatrixCell } from "../types.js";
 import { isArray, isNestedArray, isStringGrid, scalarText, type LCValue } from "./value.js";
 
+export const MATRIX_NAMES = ["grid", "board", "matrix", "mat", "image", "maze", "forest", "heights", "land", "dungeon", "obstacleGrid", "isWater", "box", "picture"] as const;
+
 const FALSY = new Set(["0", "", ".", "false", "null"]);
 
 export function parseMatrix(value: LCValue, title?: string, showIndices = true): GraphModel {

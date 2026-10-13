@@ -53,7 +53,7 @@ describe("customFields", () => {
   });
 
   it("grows with the draft values without a signature and marks them removable", () => {
-    const fields = customFields(draft(["[1,null,2]", "[[1,0],[0,1]]"], ["auto", "none"]), null);
+    const fields = customFields(draft(["[1,null,2]", "[[1,0,1],[0,1,0]]"], ["auto", "none"]), null);
 
     expect(fields.map((field) => [field.name, field.kind, field.detected, field.removable])).toEqual([
       ["arg 1", "auto", "binary-tree", true],
@@ -192,6 +192,15 @@ describe("placeholders", () => {
     ["string", ""],
   ])("uses a shape example for %s", (type, placeholder) => {
     expect(customFields(EMPTY_DRAFT, { method: "f", params: [{ name: "x", type }] })[0]?.placeholder).toBe(placeholder);
+  });
+
+  it("uses a tree example for a Node root and a graph example for a Node graph", () => {
+    expect(customFields(EMPTY_DRAFT, { method: "f", params: [{ name: "root", type: "'Optional[Node]'" }] })[0]?.placeholder).toBe("[1,2,3,null,4]");
+    expect(customFields(EMPTY_DRAFT, { method: "f", params: [{ name: "node", type: "_Node | null" }] })[0]?.placeholder).toBe("[[0,1],[1,2]]");
+  });
+
+  it("uses an N-ary level order example for a Node whose stub defines children", () => {
+    expect(customFields(EMPTY_DRAFT, { method: "f", params: [{ name: "root", type: "'Node'", nary: true }] })[0]?.placeholder).toBe("[1,null,2,3,4]");
   });
 
   it("uses the tree example without a signature", () => {

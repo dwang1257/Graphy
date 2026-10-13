@@ -11,6 +11,8 @@ export interface CustomDraft {
   kinds: FieldKind[];
 }
 
+export type DraftUpdate = (draft: CustomDraft, signature: Signature | null) => CustomDraft;
+
 export interface CustomCase {
   draft: CustomDraft;
   applied: CustomDraft;
@@ -145,6 +147,7 @@ function placeholderFor(param: SigParam | undefined): string {
   if (kind === "matrix" || depth > 1) return "[[1,0],[0,1]]";
   if (kind && depth === 1) return "[[1,4],[2,3]]";
   if (kind === "binary-tree") return "[1,2,3,null,4]";
+  if (kind === "nary-tree") return "[1,null,2,3,4]";
   if (kind || depth === 1 || !isScalarType(param.type)) return "[1,2,3]";
   return "";
 }

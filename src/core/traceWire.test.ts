@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { PYTHON_SENTINEL, stripCheckBody, TRACE_SENTINEL, traceLines } from "./traceWire.js";
+import { capTraceText, PYTHON_SENTINEL, stripCheckBody, TRACE_SENTINEL, traceLines } from "./traceWire.js";
 
 const S = TRACE_SENTINEL;
 
@@ -15,6 +15,12 @@ describe("traceLines", () => {
   it("returns each trace from the sentinel to the end of its line", () => {
     expect(traceLines(`user\n${S}0 1\r\ndone${S}1 2\nplain`)).toEqual([`${S}0 1`, `${S}1 2`]);
     expect(traceLines("plain")).toEqual([]);
+  });
+
+  it("ignores user output that contains the sentinel", () => {
+    expect(traceLines(`x${S}y weird\n${S}0 1`)).toEqual([`${S}0 1`]);
+    expect(traceLines(`x${S}y${S}0 1`)).toEqual([`${S}0 1`]);
+    expect(traceLines(`${S}\n${S}x 1\n${S}`)).toEqual([]);
   });
 });
 
@@ -48,5 +54,31 @@ describe("stripCheckBody", () => {
       std_output_list: [`a\ndone${S}0 1\n`],
       std_output: `done${S}0 1\nafter`,
     })).toEqual({ code_output: ["done"], std_output_list: ["a\ndone"], std_output: "doneafter" });
+  });
+
+  it("keeps user output that contains the sentinel", () => {
+    expect(stripCheckBody({
+      code_output: [`x${S}y weird`, `${S}0 1`],
+      std_output_list: [`x${S}y weird\n${S}0 1\n`],
+      std_output: `x${S}y${S}0 1\nafter`,
+    })).toEqual({ code_output: [`x${S}y weird`], std_output_list: [`x${S}y weird\n`], std_output: `x${S}yafter` });
+    expect(stripCheckBody({ std_output: `a${S}b\n` })).toBeNull();
+  });
+});
+
+describe("capTraceText", () => {
+  it("leaves text within the limit untouched", () => {
+    expect(capTraceText(`out\n${S}0 a b`, 100)).toBe(`out\n${S}0 a b`);
+  });
+
+  it("cuts an oversized trace line at a step boundary and marks it cut off", () => {
+    const capped = capTraceText(`out\n${S}0 @p=1 @p=2 @pointer=3`, 20);
+    expect(capped).toBe(`out\n${S}0 @p=1 @p=2 ~`);
+    expect(capped.length).toBeLessThanOrEqual(20);
+    expect(capTraceText(`${S}0 @pointer=1`, 10)).toBe(`${S}0 ~`);
+  });
+
+  it("only shortens output when the cut lands outside a trace line", () => {
+    expect(capTraceText(`${S}0 a\nplain output`, 12)).toBe(`${S}0 a\nplain`);
   });
 });

@@ -5,7 +5,7 @@ import { initialTopology, layoutKeyOf, sceneModel, type SceneTopology } from "..
 import type { Trace } from "../core/trace.js";
 import type { Pane } from "../core/types.js";
 import type { Layout } from "../settings/schema.js";
-import { isEngineReady, layoutNow, loadEngine, renderDot, yieldToMain } from "./graphviz.js";
+import { layout as layoutDot } from "./graphviz.js";
 
 export const MAX_CACHED_LAYOUTS = 32;
 export const PREFETCH_LAYOUTS = 3;
@@ -65,48 +65,39 @@ export class SvgCache {
 
 function dotFor(panes: readonly Pane[], topology: SceneTopology, layout: Layout): string {
   try {
-    return emitDot(sceneModel(panes, topology, { showTerminal: layout.showListTerminal }), { layout });
+    return emitDot(sceneModel(panes, topology, { showTerminal: layout.showListTerminal, showNullChildren: layout.showNullChildren }), { layout });
   } catch {
     return "";
   }
 }
 
 interface BaseLayout {
+  dot: string;
   svg: string;
   error: string | null;
 }
-
-const NO_LAYOUT: BaseLayout = { svg: "", error: null };
 
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function layoutBase(dot: string): BaseLayout {
-  try {
-    return { svg: layoutNow(dot), error: null };
-  } catch (cause) {
-    return { svg: "", error: messageOf(cause) };
-  }
-}
-
-function useEngine(enabled: boolean): { ready: boolean; error: string | null } {
-  const [state, setState] = useState(() => ({ ready: isEngineReady(), error: null as string | null }));
+function useBaseLayout(dot: string): BaseLayout {
+  const [state, setState] = useState<BaseLayout>({ dot: "", svg: "", error: null });
   useEffect(() => {
-    if (!enabled || state.ready) return;
+    if (!dot || state.dot === dot) return;
     let cancelled = false;
-    loadEngine().then(
-      () => {
-        if (!cancelled) setState({ ready: true, error: null });
+    layoutDot(dot).then(
+      (svg) => {
+        if (!cancelled) setState({ dot, svg, error: null });
       },
       (cause: unknown) => {
-        if (!cancelled) setState({ ready: false, error: messageOf(cause) });
+        if (!cancelled) setState({ dot, svg: "", error: messageOf(cause) });
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [enabled, state.ready]);
+  }, [dot]);
   return state;
 }
 
@@ -119,13 +110,10 @@ export function useSceneRender(options: SceneRenderOptions): SceneRender {
     [enabled, panes, base, layout],
   );
 
-  const engine = useEngine(baseDot !== "");
-  const baseLayout = useMemo(
-    () => (baseDot && engine.ready ? layoutBase(baseDot) : NO_LAYOUT),
-    [baseDot, engine.ready],
-  );
-  const error = baseDot ? baseLayout.error ?? engine.error : null;
-  const ready = baseLayout.svg !== "";
+  const baseLayout = useBaseLayout(baseDot);
+  const current = baseDot !== "" && baseLayout.dot === baseDot;
+  const error = current ? baseLayout.error : null;
+  const ready = current && baseLayout.svg !== "";
 
   const { svgs, inflight } = useMemo(
     () => ({ svgs: new SvgCache(), inflight: new Map<string, Promise<string>>() }),
@@ -152,7 +140,7 @@ export function useSceneRender(options: SceneRenderOptions): SceneRender {
       const topology = frames.find((frame) => frame.layoutKey === key)?.topology;
       const dot = topology ? dotFor(panes, topology, layout) : "";
       if (!dot) return undefined;
-      const job = renderDot(dot).then((svg) => {
+      const job = layoutDot(dot).then((svg) => {
         svgs.set(key, svg);
         return svg;
       });
@@ -165,10 +153,6 @@ export function useSceneRender(options: SceneRenderOptions): SceneRender {
       for (const key of wanted) {
         if (cancelled) return;
         if (key === baseKey || svgs.has(key)) continue;
-        if (key !== activeKey) {
-          await yieldToMain();
-          if (cancelled) return;
-        }
         try {
           await renderKey(key);
         } catch {
@@ -184,7 +168,7 @@ export function useSceneRender(options: SceneRenderOptions): SceneRender {
   }, [ready, activeKey, frameIndex, frames, svgs]);
 
   const lookup = (key: string, touch: boolean): string | undefined => {
-    if (key === baseKey) return baseLayout.svg || undefined;
+    if (key === baseKey) return ready ? baseLayout.svg : undefined;
     return touch ? svgs.get(key) : svgs.peek(key);
   };
 

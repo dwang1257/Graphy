@@ -1,25 +1,11 @@
 import { installChromeShim } from "./chromeShim.js";
 import { SAMPLES, isSampleName, type SampleName } from "./samples.js";
-import { PANEL_CHANNEL, isPanelMessage, type FromPanel, type Snapshot, type ToPanel } from "../src/shared/protocol.js";
-import type { ThemeMode } from "../src/settings/schema.js";
-import {
-  DEFAULT_PANEL,
-  loadPanelState,
-  loadSettings,
-  onSettingsChanged,
-  savePanelState,
-  saveSettings,
-  type PanelState,
-} from "../src/settings/storage.js";
-import {
-  SHRINK_EASE,
-  SHRINK_MS,
-  applyShellStyles,
-  clampPanelBox,
-  clipAnimation,
-  shellClipPath,
-} from "../src/content/shellLayout.js";
-import { queuePanelMessage } from "../src/content/host.js";
+import { PANEL_CHANNEL, isPanelMessage, isToPanel, type FromPanel, type Snapshot, type ToPanel } from "../src/shared/protocol.js";
+import { THEME_MODES, type Theme, type ThemeMode } from "../src/settings/schema.js";
+import { DEFAULT_PANEL, loadSettings, onSettingsChanged, readPanelState, saveSettings, type PanelState } from "../src/settings/storage.js";
+import type { Box } from "../src/content/shellLayout.js";
+import { PanelHost } from "../src/content/host.js";
+import { readPageTheme } from "../src/content/pageTheme.js";
 
 installChromeShim();
 
@@ -30,7 +16,6 @@ const SIZES: Array<[number, number]> = [
   [460, 520],
   [720, 900],
 ];
-const MARGIN = 16;
 
 function element<T extends HTMLElement>(id: string, type: new () => T): T {
   const found = document.getElementById(id);
@@ -39,21 +24,16 @@ function element<T extends HTMLElement>(id: string, type: new () => T): T {
 }
 
 const bar = element("bar", HTMLElement);
-const shell = element("shell", HTMLDivElement);
-const frame = element("panel", HTMLIFrameElement);
-const launcher = element("launcher", HTMLButtonElement);
 const status = element("status", HTMLDivElement);
 const logList = element("log", HTMLOListElement);
 
 const log: LogEntry[] = [];
-const pending = new Map<string, ToPanel>();
-let lastContent: ToPanel | null = null;
 let ready = false;
 let readyWaiters: Array<() => void> = [];
-let state: PanelState = { ...DEFAULT_PANEL, open: true };
-let clip: Animation | undefined;
-let mode: ThemeMode = "dark";
+let state: PanelState = { ...DEFAULT_PANEL };
+let mode: ThemeMode = "auto";
 let activeSample: SampleName | null = null;
+let frame: HTMLIFrameElement | null = null;
 
 function record(direction: LogEntry["direction"], message: FromPanel | ToPanel): void {
   log.push({ at: Date.now(), direction, message });
@@ -66,39 +46,19 @@ function record(direction: LogEntry["direction"], message: FromPanel | ToPanel):
   while (logList.children.length > 50) logList.lastElementChild?.remove();
 }
 
-function topInset(): number {
-  return bar.getBoundingClientRect().bottom;
-}
-
-function clamp(): void {
-  const top = topInset();
-  const box = clampPanelBox(
-    { x: state.x, y: state.y - top, width: state.width, height: state.height },
-    { width: window.innerWidth, height: window.innerHeight - top },
-  );
-  state = { ...state, x: box.x, y: box.y + top };
-}
-
-function paint(settle: boolean, clipPath?: string): void {
-  applyShellStyles(shell, frame, state, { settle, clipPath });
-  launcher.hidden = state.open;
-  renderStatus();
-}
-
-function apply(): void {
-  clip?.cancel();
-  clip = undefined;
-  paint(state.shrunk);
-}
-
-function persist(): void {
-  void savePanelState(state);
+function box(): Box {
+  const rect = frame?.getBoundingClientRect() ?? new DOMRect();
+  return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
 }
 
 function renderStatus(): void {
   status.dataset.ready = String(ready);
-  const flags = [state.shrunk ? "shrunk" : "", state.open ? "" : "closed"].filter(Boolean).join(" ");
-  status.textContent = `${ready ? "ready" : "waiting"} · ${state.width}×${state.height}${flags ? ` · ${flags}` : ""}`;
+  const shown = box();
+  const clamped = shown.width !== state.width || shown.height !== state.height;
+  const flags = host.isOpen
+    ? [`${shown.width}×${shown.height}`, clamped ? `requested ${state.width}×${state.height}` : "", state.shrunk ? "shrunk" : ""]
+    : ["closed"];
+  status.textContent = [ready ? "ready" : "waiting", ...flags].filter(Boolean).join(" · ");
   for (const button of bar.querySelectorAll<HTMLButtonElement>("button[data-size]")) {
     button.setAttribute("aria-pressed", String(button.dataset.size === `${state.width}x${state.height}`));
   }
@@ -110,61 +70,29 @@ function renderStatus(): void {
   const modeButton = bar.querySelector<HTMLButtonElement>("button[data-action=mode]");
   if (modeButton) modeButton.textContent = `Theme: ${mode}`;
   const pageButton = bar.querySelector<HTMLButtonElement>("button[data-action=page]");
-  if (pageButton) pageButton.textContent = `Page: ${document.documentElement.dataset.page ?? "light"}`;
+  if (pageButton) pageButton.textContent = `Page: ${readPageTheme()}`;
   const logButton = bar.querySelector<HTMLButtonElement>("button[data-action=log]");
   logButton?.setAttribute("aria-pressed", String(!logList.hidden));
 }
 
-function post(message: ToPanel): void {
-  if (message.type !== "shrunk") lastContent = message;
-  if (!ready) {
-    queuePanelMessage(pending, message);
-    return;
-  }
-  record("out", message);
-  frame.contentWindow?.postMessage(message, location.origin);
+function clickPanel(selector: string): void {
+  frame?.contentDocument?.querySelector<HTMLButtonElement>(selector)?.click();
 }
 
 function setShrunk(shrunk: boolean): void {
-  if (state.shrunk === shrunk) {
-    post({ channel: PANEL_CHANNEL, type: "shrunk", shrunk });
-    return;
-  }
-  const from = shellClipPath(state.height, !shrunk);
-  const to = shellClipPath(state.height, shrunk);
-  state = { ...state, shrunk };
-  clip?.cancel();
-  paint(false, from);
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  clip = shell.animate(clipAnimation(from, to), { duration: reduce ? 0 : SHRINK_MS, easing: SHRINK_EASE, fill: "forwards" });
-  clip.onfinish = () => {
-    clip?.cancel();
-    if (state.shrunk === shrunk) paint(state.shrunk);
-  };
-  post({ channel: PANEL_CHANNEL, type: "shrunk", shrunk });
-  persist();
+  clickPanel(`button[aria-label="${shrunk ? "Shrink" : "Expand"} panel"]`);
 }
 
 function resize(width: number, height: number): void {
   state = { ...state, width, height };
-  clamp();
-  apply();
-  persist();
-}
-
-function setOpen(open: boolean): void {
-  state = { ...state, open };
-  if (open && !frame.getAttribute("src")) frame.src = "/harness/panel.html";
-  apply();
-  persist();
+  host.resize(width, height);
+  renderStatus();
 }
 
 function reloadPanel(): void {
   ready = false;
-  pending.clear();
-  if (lastContent) queuePanelMessage(pending, lastContent);
   renderStatus();
-  frame.src = "/harness/panel.html";
+  frame?.contentWindow?.location.reload();
 }
 
 function setActiveSample(name: SampleName | null): void {
@@ -178,14 +106,14 @@ function setActiveSample(name: SampleName | null): void {
 function sendSnapshot(input: SampleName | Snapshot): Snapshot {
   const payload = typeof input === "string" ? SAMPLES[input].build() : input;
   setActiveSample(typeof input === "string" ? input : null);
-  post({ channel: PANEL_CHANNEL, type: "snapshot", payload });
+  host.send({ channel: PANEL_CHANNEL, type: "snapshot", payload });
   renderStatus();
   return payload;
 }
 
 function clear(): void {
   setActiveSample(null);
-  post({ channel: PANEL_CHANNEL, type: "clear" });
+  host.send({ channel: PANEL_CHANNEL, type: "clear" });
   renderStatus();
 }
 
@@ -196,20 +124,21 @@ async function setPanelMode(next: ThemeMode): Promise<void> {
   renderStatus();
 }
 
-function setPage(theme: "light" | "dark"): void {
-  document.documentElement.dataset.page = theme;
+function setPage(theme: Theme): void {
+  document.documentElement.classList.toggle("dark", theme === "dark");
   try {
     localStorage.setItem("graphyHarness:page", theme);
   } catch {}
   renderStatus();
 }
 
+function nextMode(): ThemeMode {
+  return THEME_MODES[(THEME_MODES.indexOf(mode) + 1) % THEME_MODES.length] ?? "auto";
+}
+
 async function resetStorage(): Promise<void> {
   await Promise.all([chrome.storage.sync.clear(), chrome.storage.local.clear()]);
-  mode = (await loadSettings()).mode;
-  state = { ...DEFAULT_PANEL, open: true, x: MARGIN, y: topInset() + MARGIN };
-  apply();
-  reloadPanel();
+  location.reload();
 }
 
 function whenReady(): Promise<void> {
@@ -218,37 +147,29 @@ function whenReady(): Promise<void> {
 }
 
 window.addEventListener("message", (event) => {
-  if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
   const data: unknown = event.data;
-  if (!isPanelMessage(data)) return;
+  const panel = event.source;
+  if (event.origin !== location.origin || !isPanelMessage(data) || !panel || !("frameElement" in panel)) return;
   record("in", data);
-  switch (data.type) {
-    case "ready": {
-      ready = true;
-      const queued = [...pending.values()];
-      pending.clear();
-      for (const message of queued) post(message);
-      post({ channel: PANEL_CHANNEL, type: "shrunk", shrunk: state.shrunk });
-      for (const resolveWaiter of readyWaiters) resolveWaiter();
-      readyWaiters = [];
-      renderStatus();
-      break;
-    }
-    case "close":
-      setOpen(false);
-      break;
-    case "move":
-      state = { ...state, x: state.x + data.dx, y: state.y + data.dy };
-      clamp();
-      apply();
-      break;
-    case "persist":
-      persist();
-      break;
-    case "setShrunk":
-      setShrunk(data.shrunk);
-      break;
-  }
+  if (data.type === "setShrunk") state = { ...state, shrunk: data.shrunk };
+  if (data.type !== "ready") return renderStatus();
+  ready = true;
+  if (panel.frameElement instanceof HTMLIFrameElement) frame = panel.frameElement;
+  panel.addEventListener("message", (sent) => {
+    if (sent.source === window && isToPanel(sent.data)) record("out", sent.data);
+  });
+  for (const resolveWaiter of readyWaiters) resolveWaiter();
+  readyWaiters = [];
+  renderStatus();
+});
+
+try {
+  document.documentElement.classList.toggle("dark", localStorage.getItem("graphyHarness:page") === "dark");
+} catch {}
+
+const host = new PanelHost(new URL("/harness/panel.html", location.href).href, {
+  topInset: () => bar.getBoundingClientRect().bottom,
+  onOpenChange: renderStatus,
 });
 
 function button(parentId: string, label: string, onClick: () => void, data: Record<string, string>): void {
@@ -267,19 +188,21 @@ for (const [name, sample] of Object.entries(SAMPLES)) {
   if (isSampleName(name)) button("samples", sample.label, () => sendSnapshot(name), { sample: name });
 }
 button("samples", "Clear", clear, { action: "clear" });
-button("actions", "Shrink", () => setShrunk(!state.shrunk), { action: "shrink" });
-button("actions", "Theme", () => void setPanelMode(mode === "dark" ? "light" : "dark"), { action: "mode" });
-button("actions", "Page", () => setPage(document.documentElement.dataset.page === "dark" ? "light" : "dark"), { action: "page" });
+button("actions", "Shrink", () => clickPanel('button[aria-label="Shrink panel"], button[aria-label="Expand panel"]'), { action: "shrink" });
+button("actions", "Theme", () => void setPanelMode(nextMode()), { action: "mode" });
+button("actions", "Page", () => setPage(readPageTheme() === "dark" ? "light" : "dark"), { action: "page" });
 button("actions", "Reload", reloadPanel, { action: "reload" });
 button("actions", "Reset storage", () => void resetStorage(), { action: "reset" });
 button("actions", "Log", () => {
   logList.hidden = !logList.hidden;
   renderStatus();
 }, { action: "log" });
-launcher.addEventListener("click", () => setOpen(true));
-window.addEventListener("resize", () => {
-  clamp();
-  apply();
+window.addEventListener("resize", renderStatus);
+chrome.storage.onChanged.addListener((_changes, area) => {
+  if (area === "local") void readPanelState().then((saved) => {
+    if (saved) state = saved;
+    renderStatus();
+  });
 });
 
 const harness = {
@@ -288,8 +211,8 @@ const harness = {
   clear,
   resize,
   setShrunk,
-  open: () => setOpen(true),
-  close: () => setOpen(false),
+  open: () => host.open(),
+  close: () => host.close(),
   setPanelMode,
   setPage,
   reloadPanel,
@@ -301,14 +224,17 @@ const harness = {
   get state(): PanelState {
     return { ...state };
   },
+  get box(): Box {
+    return box();
+  },
   get messages(): LogEntry[] {
     return [...log];
   },
-  get frame(): HTMLIFrameElement {
+  get frame(): HTMLIFrameElement | null {
     return frame;
   },
   get panelDocument(): Document | null {
-    return frame.contentDocument;
+    return frame?.contentDocument ?? null;
   },
 };
 
@@ -320,24 +246,16 @@ declare global {
 
 window.graphyHarness = harness;
 
-try {
-  const page = localStorage.getItem("graphyHarness:page");
-  document.documentElement.dataset.page = page === "dark" ? "dark" : "light";
-} catch {
-  document.documentElement.dataset.page = "light";
-}
-
-const [stored, settings] = await Promise.all([loadPanelState(), loadSettings()]);
-let current = settings;
+await host.restored;
+state = (await readPanelState()) ?? state;
+host.open();
+let current = await loadSettings();
 mode = current.mode;
 onSettingsChanged((update) => {
   current = update(current);
   mode = current.mode;
   renderStatus();
 });
-const fresh = stored.x < 0 || stored.y < 0;
-state = { ...stored, open: true, x: fresh ? MARGIN : stored.x, y: fresh ? topInset() + MARGIN : stored.y };
-clamp();
-setOpen(true);
 const initial = new URL(location.href).searchParams.get("sample") ?? "tree";
 if (isSampleName(initial)) sendSnapshot(initial);
+else renderStatus();

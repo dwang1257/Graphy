@@ -1,6 +1,7 @@
 import { isFilledText } from "../core/parse/matrix.js";
 import type { TraceFrame } from "../core/trace.js";
 import { IMAGE_TONE_ATTR, paintTone, type PaintTone } from "./imageInk.js";
+import { svgTitle } from "./svgTidy.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const STATE_ATTR = "data-graphy-state";
@@ -13,15 +14,16 @@ const BASE_FILL_ATTR = "data-graphy-base-fill";
 const FILL_ATTR = "data-graphy-fill";
 const POINTER_CLASS = "graphy-pointer";
 const NOTE_CLASS = "graphy-note";
-const EDGE_TITLE = /^(.+?)(?:->|--)(.+)$/;
+const EDGE_TITLE = /^(.+?)(?::[a-z]+)?(?:->|--)(.+?)(?::[a-z]+)?$/;
 const BADGE_SLOTS = [-90, -45, -135, 0, 180, 45, 135, 90];
-const NOTE_SLOTS = [0, 45, -45, 180, 135, -135, 90, -90];
+const NOTE_SLOTS = [0, 180, -90, 90, 45, -45, 135, -135];
 const CLEAR_DEGREES = 40;
-const GAP = 4;
+const GAP = 6;
 
 const CELL_HREF = /^graphy:\/\/cell\/([a-y])\/(\d+)\/(\d+)$/;
 const SHAPE_SELECTOR = "ellipse, polygon, circle, rect, path";
 const MAX_POINTER_NAMES = 3;
+const MAX_POINTER_CHARS = 12;
 
 export function clearTraceOverlay(svgRoot: Element): void {
   for (const attr of [STATE_ATTR, ID_ATTR, TONE_ATTR]) {
@@ -77,7 +79,7 @@ export function applyTraceOverlay(svgRoot: Element, frame: TraceFrame): void {
   const ends = pointers.size > 0 || notes ? edgeEnds(svgRoot) : new Map<string, Point[]>();
   const tone = imageToneOf(svgRoot);
   for (const node of svgRoot.querySelectorAll("g.node")) {
-    const id = node.querySelector("title")?.textContent?.trim();
+    const id = svgTitle(node);
     if (!id) continue;
     const states = targets.get(id);
     if (states) mark(node, id, states, tone);
@@ -89,21 +91,23 @@ export function applyTraceOverlay(svgRoot: Element, frame: TraceFrame): void {
     const box = shapeBox(node);
     if (!box) continue;
     const angles = (ends.get(id) ?? []).map((point) => Math.atan2(point.y - box.cy, point.x - box.cx) * 180 / Math.PI);
-    const taken: number[] = [];
-    if (names) {
-      const shown = names.length > MAX_POINTER_NAMES ? [...names.slice(0, MAX_POINTER_NAMES), "…"] : names;
-      const slot = pickSlot(angles, BADGE_SLOTS);
-      taken.push(slot);
-      place(node, box, slot, POINTER_CLASS, shown.join(", "));
+    if (note !== undefined) {
+      const slot = pickSlot(angles, NOTE_SLOTS);
+      angles.push(slot);
+      place(node, box, slot, NOTE_CLASS, note);
     }
-    if (note !== undefined) place(node, box, pickSlot([...angles, ...taken], NOTE_SLOTS), NOTE_CLASS, note);
+    if (names) {
+      const clipped = names.slice(0, MAX_POINTER_NAMES).map((name) => (name.length > MAX_POINTER_CHARS ? `${name.slice(0, MAX_POINTER_CHARS - 1)}…` : name));
+      const shown = names.length > MAX_POINTER_NAMES ? [...clipped, "…"] : clipped;
+      place(node, box, pickSlot(angles, BADGE_SLOTS), POINTER_CLASS, shown.join(", "), names.join(", "));
+    }
   }
 
-  if (frame.current !== undefined && pointers.size > 1) {
+  if (frame.edge) {
+    const pair = [...frame.edge].sort().join(" ");
     for (const edge of svgRoot.querySelectorAll("g.edge")) {
-      const [, from, to] = EDGE_TITLE.exec(edge.querySelector("title")?.textContent?.trim() ?? "") ?? [];
-      if (!from || !to || (from !== frame.current && to !== frame.current)) continue;
-      if (pointers.has(from) && pointers.has(to)) edge.setAttribute(STATE_ATTR, "active");
+      const [, from, to] = EDGE_TITLE.exec(svgTitle(edge) ?? "") ?? [];
+      if (from && to && [from, to].sort().join(" ") === pair) edge.setAttribute(STATE_ATTR, "active");
     }
   }
 
@@ -182,7 +186,7 @@ function edgeEnds(svgRoot: Element): Map<string, Point[]> {
     ends.set(id, [...(ends.get(id) ?? []), { x, y }]);
   };
   for (const edge of svgRoot.querySelectorAll("g.edge")) {
-    const [, from, to] = EDGE_TITLE.exec(edge.querySelector("title")?.textContent?.trim() ?? "") ?? [];
+    const [, from, to] = EDGE_TITLE.exec(svgTitle(edge) ?? "") ?? [];
     const nums = (edge.querySelector("path")?.getAttribute("d") ?? "").match(/-?\d*\.?\d+(?:e-?\d+)?/gi)?.map(Number) ?? [];
     if (!from || !to || nums.length < 4) continue;
     push(from, nums[0], nums[1]);
@@ -210,7 +214,7 @@ function pickSlot(angles: readonly number[], slots: readonly number[]): number {
   return best;
 }
 
-function place(node: Element, box: ShapeBox, slot: number, className: string, value: string): void {
+function place(node: Element, box: ShapeBox, slot: number, className: string, value: string, full = value): void {
   const rad = slot * Math.PI / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
@@ -222,6 +226,7 @@ function place(node: Element, box: ShapeBox, slot: number, className: string, va
   text.setAttribute("y", String(round(sin < -0.3 ? y : sin > 0.3 ? y + 9 : y + 4)));
   text.setAttribute("text-anchor", cos > 0.3 ? "start" : cos < -0.3 ? "end" : "middle");
   text.textContent = value;
+  if (full !== value) text.appendChild(node.ownerDocument.createElementNS(SVG_NS, "title")).textContent = full;
   (node.parentElement ?? node).appendChild(text);
 }
 

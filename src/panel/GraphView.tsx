@@ -5,6 +5,7 @@ import { animateGraphMorph, createMorphGeneration } from "./graphMorph.js";
 import { memo } from "./memo.js";
 import { paintSvg, tagPaintRoles, type SvgPaint } from "./svgPaint.js";
 import { applyTraceOverlay, clearTraceOverlay, refreshTraceTones } from "./traceOverlay.js";
+import { tidySvg, XLINK_NS } from "./svgTidy.js";
 import { pointerDragHandler } from "./usePointerDrag.js";
 import { normalizeWheelDelta, zoomAtPoint, type View } from "./zoom.js";
 import "./trace.css";
@@ -18,9 +19,8 @@ interface Props {
   paint: SvgPaint;
   traceFrame?: TraceFrame | null;
   morphFromSvg?: string | null;
+  label?: string;
 }
-
-const XLINK_NS = "http://www.w3.org/1999/xlink";
 
 function prepareSvg(svg: string): Element | null {
   const document = new DOMParser().parseFromString(svg, "image/svg+xml");
@@ -49,6 +49,7 @@ function prepareSvg(svg: string): Element | null {
     }
   }
 
+  tidySvg(document.documentElement);
   return document.documentElement;
 }
 
@@ -59,11 +60,39 @@ function overlay(root: Element, frame: TraceFrame | null, paint: SvgPaint): void
   refreshTraceTones(root);
 }
 
+interface Bounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function contentBounds(graph: SVGSVGElement): Bounds | null {
+  let box: DOMRect | null = null;
+  try {
+    box = graph.getBBox();
+  } catch {
+    box = null;
+  }
+  const width = graph.width.baseVal.value || box?.width || 0;
+  const height = graph.height.baseVal.value || box?.height || 0;
+  if (!width || !height) return null;
+  if (!box?.width || !box.height) return { left: 0, top: 0, width, height };
+  const viewBox = graph.viewBox?.baseVal;
+  const sx = viewBox?.width ? width / viewBox.width : 1;
+  const sy = viewBox?.height ? height / viewBox.height : 1;
+  const left = Math.min(0, (box.x - (viewBox?.x ?? 0)) * sx);
+  const top = Math.min(0, (box.y - (viewBox?.y ?? 0)) * sy);
+  const right = Math.max(width, (box.x + box.width - (viewBox?.x ?? 0)) * sx);
+  const bottom = Math.max(height, (box.y + box.height - (viewBox?.y ?? 0)) * sy);
+  return { left, top, width: right - left, height: bottom - top };
+}
+
 function viewTransform({ x, y, scale }: View): string {
   return `translate(${x}px, ${y}px) scale(${scale})`;
 }
 
-function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = null }: Props): JSX.Element {
+function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = null, label = "Graph" }: Props): JSX.Element {
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -120,38 +149,61 @@ function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = n
     gestureTimer.current = window.setTimeout(() => el.classList.remove(GESTURE_CLASS), GESTURE_IDLE_MS);
   };
 
-  const fit = (): void => {
+  const measure = (): { bounds: Bounds; width: number; top: number; height: number } | null => {
     const el = stage.current;
     const graph = viewport.current?.firstElementChild as SVGSVGElement | null;
-    if (!el || !graph) return;
+    if (!el || !graph) return null;
     const box = el.getBoundingClientRect();
     const style = getComputedStyle(el);
     const top = parseFloat(style.paddingTop) || 0;
-    const bottom = parseFloat(style.paddingBottom) || 0;
-    const boxHeight = box.height - top - bottom;
-    if (box.width <= 24 || boxHeight <= 24) return;
-    const width = graph.width.baseVal.value || graph.getBBox().width;
-    const height = graph.height.baseVal.value || graph.getBBox().height;
-    if (!width || !height) return;
-    const scale = Math.min((box.width - 24) / width, (boxHeight - 24) / height, 1.6);
+    const height = box.height - top - (parseFloat(style.paddingBottom) || 0);
+    if (box.width <= 24 || height <= 24) return null;
+    const bounds = contentBounds(graph);
+    return bounds && { bounds, width: box.width, top, height };
+  };
+
+  const fit = (maxScale = 1.6): void => {
     userMoved.current = false;
+    const area = measure();
+    if (!area) return;
+    const { bounds, width, top, height } = area;
+    const scale = Math.min((width - 24) / bounds.width, (height - 24) / bounds.height, maxScale);
     setView({
       scale,
-      x: (box.width - width * scale) / 2,
-      y: top + (boxHeight - height * scale) / 2,
+      x: (width - bounds.width * scale) / 2 - bounds.left * scale,
+      y: top + (height - bounds.height * scale) / 2 - bounds.top * scale,
     });
+  };
+
+  const overflows = (): boolean => {
+    const area = measure();
+    if (!area) return false;
+    const { bounds } = area;
+    const { x, y, scale } = view.current;
+    const left = x + bounds.left * scale;
+    const top = y + bounds.top * scale;
+    return (
+      left < 0 ||
+      top < area.top ||
+      left + bounds.width * scale > area.width ||
+      top + bounds.height * scale > area.top + area.height
+    );
   };
   const fitRef = useRef(fit);
   fitRef.current = fit;
 
-  const fittedFor = useRef("");
+  const fittedKey = useRef("");
   useLayoutEffect(() => {
-    if (!prepared) return;
-    if (fittedFor.current !== fitKey) {
-      fittedFor.current = fitKey;
-      fit();
-    }
+    if (!prepared || fittedKey.current === fitKey) return;
+    fittedKey.current = fitKey;
+    fit();
   }, [fitKey, prepared]);
+
+  const settleOverlay = (root: Element, frame: TraceFrame | null): void => {
+    overlay(root, frame, latestPaint.current);
+    if (!userMoved.current && overflows()) fit(view.current.scale);
+    root.parentNode?.append(root);
+  };
 
   useEffect(() => {
     const el = stage.current;
@@ -192,7 +244,7 @@ function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = n
       void handle.done.finally(() => {
         if (!morphGeneration.current.isCurrent(generation)) return;
         const live = liveSvg();
-        if (live) overlay(live, frame, latestPaint.current);
+        if (live) settleOverlay(live, frame);
       });
       return () => {
         handle.cancel();
@@ -200,7 +252,7 @@ function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = n
       };
     }
 
-    overlay(root, traceFrame, latestPaint.current);
+    settleOverlay(root, traceFrame);
     return () => {
       morphGeneration.current.next();
     };
@@ -240,7 +292,7 @@ function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = n
   }), []);
 
   return (
-    <div class="stage" ref={stage}>
+    <div class="stage" ref={stage} role="img" aria-label={label}>
       <div class="canvas" ref={canvas} onPointerDown={onPointerDown}>
         <div class="viewport" ref={viewport} />
       </div>

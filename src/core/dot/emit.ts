@@ -3,24 +3,28 @@ import { gridPaneOf } from "../scene.js";
 import type { Layout } from "../../settings/schema.js";
 import { PLACEHOLDER as paint } from "./paintRoles.js";
 
+const GRID_MEASURE_FONT = "Verdana";
+const FONT = "Inter Tight";
+const FONT_SIZE = 16;
+const PEN_WIDTH = 1.4;
+
 export interface EmitOptions {
   layout: Layout;
 }
 
 export function emitDot(model: GraphModel, options: EmitOptions): string {
   const { layout } = options;
-  const s = layout.nodeSize;
   const keyword = model.directed ? "digraph" : "graph";
   const lines = [
     `${keyword} G {`,
     `  graph [${attrs({
       bgcolor: "transparent",
-      rankdir: layout.rankdir,
-      splines: layout.splines,
-      nodesep: layout.nodeSep,
-      ranksep: layout.rankSep,
-      fontname: layout.fontFamily,
-      ordering: model.kind === "binary-tree" ? "out" : undefined,
+      rankdir: "TB",
+      splines: "spline",
+      nodesep: 0.35,
+      ranksep: 0.45,
+      fontname: FONT,
+      ordering: model.kind === "binary-tree" || model.kind === "nary-tree" ? "out" : undefined,
       layout: model.engine,
       overlap: model.engine ? "false" : undefined,
       pack: model.engine ? "true" : undefined,
@@ -32,17 +36,17 @@ export function emitDot(model: GraphModel, options: EmitOptions): string {
       fillcolor: paint.nodeFill,
       color: paint.nodeStroke,
       fontcolor: paint.nodeInk,
-      fontname: layout.fontFamily,
-      fontsize: layout.fontSize * s,
-      penwidth: layout.penWidth,
-      margin: 0.04 * s,
+      fontname: FONT,
+      fontsize: FONT_SIZE,
+      penwidth: PEN_WIDTH,
+      margin: 0.04,
     })}];`,
     `  edge [${attrs({
       color: paint.edge,
       fontcolor: paint.edgeText,
-      fontname: layout.fontFamily,
-      fontsize: Math.max(8, layout.fontSize - 2) * s,
-      penwidth: layout.penWidth,
+      fontname: FONT,
+      fontsize: FONT_SIZE - 2,
+      penwidth: PEN_WIDTH,
       style: layout.edgeStyle,
       arrowsize: 0.7,
       dir: model.directed && layout.showArrowheads ? undefined : "none",
@@ -55,12 +59,13 @@ export function emitDot(model: GraphModel, options: EmitOptions): string {
       style: "",
       label: "∅",
       fontcolor: paint.terminal,
-      fontsize: (layout.fontSize + 2) * s,
+      fontsize: FONT_SIZE + 2,
     })}];`);
   }
   const ranked = new Set(model.ranks.flatMap((group) => group.ids));
   for (const node of model.nodes) lines.push(`  ${nodeLine(node, options, ranked.has(node.id))}`);
-  for (const edge of model.edges) lines.push(`  ${edgeLine(edge, model.directed, options)}`);
+  const shared = sharedLabels(model.edges);
+  for (const edge of model.edges) lines.push(`  ${edgeLine(edge, model.directed, options, shared.has(edge))}`);
   for (const group of model.ranks) {
     if (group.ids.length >= 2) lines.push(`  { rank=same; ${group.ids.map(id).join(" ")} }`);
   }
@@ -71,9 +76,8 @@ export function emitDot(model: GraphModel, options: EmitOptions): string {
 
 function nodeLine(node: GNode, options: EmitOptions, ranked: boolean): string {
   const { layout } = options;
-  const { nodeSize } = layout;
   if (node.matrix) {
-    return `${id(node.id)} [${attrs({ shape: "plaintext", style: "", label: html(matrixTable(node.matrix, gridPaneOf(node.id) ?? "a", options)) })}];`;
+    return `${id(node.id)} [${attrs({ shape: "plaintext", style: "", fontname: GRID_MEASURE_FONT, label: html(matrixTable(node.matrix, gridPaneOf(node.id) ?? "a")) })}];`;
   }
   const base: Record<string, string | number | undefined> = { label: node.label };
   switch (node.role) {
@@ -90,7 +94,7 @@ function nodeLine(node: GNode, options: EmitOptions, ranked: boolean): string {
     case "null":
       Object.assign(
         base,
-        { label: "", shape: "point", width: 0.09 * nodeSize },
+        { label: "", shape: "point", width: 0.09 },
         layout.showNullChildren
           ? { color: paint.terminal, fillcolor: paint.terminal, penwidth: 1 }
           : { style: "invis" },
@@ -101,7 +105,7 @@ function nodeLine(node: GNode, options: EmitOptions, ranked: boolean): string {
         shape: "plaintext",
         style: "",
         fontcolor: paint.edgeText,
-        fontsize: Math.max(8, layout.fontSize - 3) * nodeSize,
+        fontsize: FONT_SIZE - 3,
         height: 0,
         margin: 0,
       }, ranked ? { width: 0 } : { fixedsize: "true" });
@@ -111,7 +115,7 @@ function nodeLine(node: GNode, options: EmitOptions, ranked: boolean): string {
         shape: "plaintext",
         style: "",
         fontcolor: paint.terminal,
-        fontsize: (layout.fontSize + 2) * nodeSize,
+        fontsize: FONT_SIZE + 2,
         width: 0,
         height: 0,
         margin: 0,
@@ -121,8 +125,15 @@ function nodeLine(node: GNode, options: EmitOptions, ranked: boolean): string {
   return `${id(node.id)} [${attrs(base)}];`;
 }
 
-function edgeLine(edge: GEdge, directed: boolean, { layout }: EmitOptions): string {
-  const base: Record<string, string | number | undefined> = { label: edge.label };
+function sharedLabels(edges: readonly GEdge[]): Set<GEdge> {
+  const pair = (edge: GEdge): string => [edge.from, edge.to].sort().join(" ");
+  const counts = new Map<string, number>();
+  for (const edge of edges) if (edge.label) counts.set(pair(edge), (counts.get(pair(edge)) ?? 0) + 1);
+  return new Set(edges.filter((edge) => edge.label && (counts.get(pair(edge)) ?? 0) > 1));
+}
+
+function edgeLine(edge: GEdge, directed: boolean, { layout }: EmitOptions, padded: boolean): string {
+  const base: Record<string, string | number | undefined> = { label: padded ? ` ${edge.label} ` : edge.label };
   if ("constraint" in edge && edge.constraint === false) base.constraint = "false";
   if (edge.undirected && directed) base.dir = "none";
   if (edge.role === "spine") Object.assign(base, { style: "invis", weight: 10 });
@@ -130,32 +141,38 @@ function edgeLine(edge: GEdge, directed: boolean, { layout }: EmitOptions): stri
     Object.assign(base, layout.showNullChildren
       ? { style: "dotted", color: paint.terminal, penwidth: 1, arrowhead: "none" }
       : { style: "invis" });
+  } else if (edge.role === "random") {
+    Object.assign(base, {
+      color: paint.terminal,
+      style: "dashed",
+      penwidth: 1,
+      arrowsize: 0.55,
+      constraint: "false",
+    }, edge.from === edge.to ? { tailport: "n", headport: "n" } : {});
   } else if (edge.role === "cycle") {
     Object.assign(base, {
       color: paint.cycle,
       fontcolor: paint.cycle,
       style: "solid",
-      penwidth: layout.penWidth + 0.4,
+      penwidth: PEN_WIDTH + 0.4,
       constraint: "false",
     });
   }
   return `${id(edge.from)} ${directed ? "->" : "--"} ${id(edge.to)} [${attrs(base)}];`;
 }
 
-function matrixTable(matrix: MatrixData, pane: string, { layout }: EmitOptions): string {
-  const s = layout.nodeSize;
-  const cellSize = Math.round(26 * s);
-  const cellFontSize = layout.fontSize * s;
+function matrixTable(matrix: MatrixData, pane: string): string {
+  const cellSize = 26;
   const width = matrix.rows.reduce((w, row) => Math.max(w, row.length), 0);
   const rows: string[] = [];
 
   if (matrix.showIndices) {
-    const header = [`<TD BORDER="0"></TD>`, ...Array.from({ length: width }, (_, c) => gutter(String(c), layout))];
+    const header = [`<TD BORDER="0"></TD>`, ...Array.from({ length: width }, (_, c) => gutter(String(c)))];
     rows.push(`<TR>${header.join("")}</TR>`);
   }
 
   matrix.rows.forEach((row, r) => {
-    const tds = matrix.showIndices ? [gutter(String(r), layout)] : [];
+    const tds = matrix.showIndices ? [gutter(String(r))] : [];
     for (let c = 0; c < width; c += 1) {
       const cell = row[c];
       if (!cell) {
@@ -165,7 +182,7 @@ function matrixTable(matrix: MatrixData, pane: string, { layout }: EmitOptions):
       const fill = cell.filled ? paint.cellFill : paint.cellEmptyFill;
       tds.push(
         `<TD HREF="graphy://cell/${pane}/${r}/${c}" BGCOLOR="${fill}" WIDTH="${cellSize}" HEIGHT="${cellSize}" ALIGN="CENTER">` +
-        `<FONT COLOR="${paint.cellText}" POINT-SIZE="${cellFontSize}">${htmlText(cell.text)}</FONT></TD>`,
+        `<FONT COLOR="${paint.cellText}" POINT-SIZE="${FONT_SIZE}">${htmlText(cell.text)}</FONT></TD>`,
       );
     }
     rows.push(`<TR>${tds.join("")}</TR>`);
@@ -174,9 +191,8 @@ function matrixTable(matrix: MatrixData, pane: string, { layout }: EmitOptions):
   return `<TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="2" COLOR="${paint.cellStroke}">${rows.join("")}</TABLE>`;
 }
 
-function gutter(text: string, layout: Layout): string {
-  const fontSize = Math.max(7, layout.fontSize - 3) * layout.nodeSize;
-  return `<TD BORDER="0"><FONT COLOR="${paint.gutterText}" POINT-SIZE="${fontSize}">${htmlText(text)}</FONT></TD>`;
+function gutter(text: string): string {
+  return `<TD BORDER="0"><FONT COLOR="${paint.gutterText}" POINT-SIZE="${FONT_SIZE - 3}">${htmlText(text)}</FONT></TD>`;
 }
 
 const RAW = Symbol("raw");

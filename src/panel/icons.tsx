@@ -28,10 +28,30 @@ export function PlusIcon(): JSX.Element {
   );
 }
 
+export function UploadIcon(): JSX.Element {
+  return (
+    <svg {...base}>
+      <path d="M8 10V2.5M5 5.5l3-3 3 3" />
+      <path d="M2.5 10.5v3h11v-3" stroke-linejoin="miter" />
+    </svg>
+  );
+}
+
+export function ImageIcon(): JSX.Element {
+  return (
+    <svg {...base}>
+      <rect x="2" y="2.5" width="12" height="11" stroke-linejoin="miter" />
+      <circle cx="5.75" cy="6" r="1.25" />
+      <path d="M14 10.5l-3.5-3.5L4 13.5" />
+    </svg>
+  );
+}
+
 export function FitIcon(): JSX.Element {
   return (
     <svg {...base}>
-      <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
+      <path d="M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3" />
+      <circle cx="8" cy="8" r="2" />
     </svg>
   );
 }
@@ -39,7 +59,7 @@ export function FitIcon(): JSX.Element {
 export function ShrinkIcon(): JSX.Element {
   return (
     <svg {...base}>
-      <path d="M3.5 6.5l4.5 4.5 4.5-4.5" />
+      <path d="M4 11.5h8" />
     </svg>
   );
 }

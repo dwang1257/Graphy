@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { buildPanes, detectKinds } from "./build.js";
-import type { Signature } from "./signature.js";
+import { parseSignature, type Signature } from "./signature.js";
+import { PANE_IDS } from "./types.js";
 
 function sig(method: string, params: Array<[string, string]>): Signature {
   return { method, params: params.map(([name, type]) => ({ name, type })) };
@@ -64,9 +65,9 @@ describe("buildPanes", () => {
   });
 
   it("lets per-param kinds beat the override, with none skipping the param", () => {
-    const result = buildPanes("[1,2,3]\n[4,5]\n[[1,0],[0,1]]", null, {
+    const result = buildPanes("[1,2,3]\n[4,5]\n[[1,0,1],[0,1,0]]", null, {
       override: "binary-tree",
-      kinds: ["none", "linked-list", undefined],
+      kinds: ["none", "linked-list", "matrix"],
     });
 
     expect(result.panes.map((pane) => [pane.id, pane.model.kind])).toEqual([
@@ -91,9 +92,10 @@ describe("buildPanes", () => {
     expect(result.failures).toEqual([{ paramName: "arg 1", reason: "arg 1 is not a valid binary tree." }]);
   });
 
-  it("never draws nested values as trees and keeps ListNode[] under a list override", () => {
-    const grid = buildPanes("[[1,0],[0,1]]", null, { override: "binary-tree" });
-    expect(grid.panes.map((pane) => pane.model.kind)).toEqual(["matrix"]);
+  it("never draws nested values as trees and draws them as lists under a list override", () => {
+    const grid = buildPanes("[[1,0],[0,1]]", sig("numIslands", [["grid", "List[List[int]]"]]), { override: "binary-tree" });
+    expect(grid.panes).toEqual([]);
+    expect(grid.failures).toEqual([{ paramName: "grid", reason: "grid is not a valid binary tree." }]);
 
     const explicit = buildPanes("[[1,0],[0,1]]", null, { kinds: ["binary-tree"] });
     expect(explicit.failures).toEqual([{ paramName: "arg 1", reason: "arg 1 is not a valid binary tree." }]);
@@ -101,8 +103,9 @@ describe("buildPanes", () => {
     const lists = buildPanes("[[1,4],[2,3]]", MERGE_K, { override: "linked-list" });
     expect(lists.panes[0]?.model.listGroups).toEqual([["a0", "a1"], ["a2", "a3"]]);
 
-    const flattened = buildPanes("[[1,0],[0,1]]", null, { override: "linked-list" });
-    expect(flattened.panes.map((pane) => pane.model.kind)).toEqual(["matrix"]);
+    const split = buildPanes("[[1,0],[0,1]]", null, { override: "linked-list" });
+    expect(split.panes.map((pane) => pane.model.kind)).toEqual(["linked-list"]);
+    expect(split.panes[0]?.model.listGroups).toEqual([["a0", "a1"], ["a2", "a3"]]);
   });
 
   it("draws an explicit kind on a null value as an empty pane", () => {
@@ -152,7 +155,81 @@ describe("buildPanes", () => {
     const result = buildPanes(`[1,2]\n${big}`, MERGE_LISTS);
 
     expect(result.panes.map((pane) => pane.id)).toEqual(["a"]);
-    expect(result.failures).toEqual([{ paramName: "list2", reason: "Input exceeds the 100-node limit." }]);
+    expect(result.failures).toEqual([{ paramName: "list2", reason: "list2 has 101 nodes. Graphy draws up to 100 nodes." }]);
+  });
+
+  it("draws two trees that each fit the node limit", () => {
+    const tree = `[${Array.from({ length: 60 }, (_, i) => i).join(",")}]`;
+    const result = buildPanes(`${tree}\n${tree}`, sig("mergeTrees", [["root1", "TreeNode"], ["root2", "TreeNode"]]));
+
+    expect(result.failures).toEqual([]);
+    expect(result.panes).toHaveLength(2);
+  });
+
+  it("refuses a huge node count before building the graph", () => {
+    const course = sig("canFinish", [["numCourses", "int"], ["prerequisites", "List[List[int]]"]]);
+
+    expect(buildPanes("200000000\n[]", course).failures).toEqual([
+      { paramName: "prerequisites", reason: "prerequisites has 200000000 nodes. Graphy draws up to 100 nodes." },
+    ]);
+  });
+
+  it("rejects more values than there are panes", () => {
+    const values = Array.from({ length: PANE_IDS.length + 1 }, () => "[1]").join("\n");
+
+    expect(buildPanes(values, null).failures).toEqual([
+      { paramName: "input", reason: `Input has too many values. Maximum is ${PANE_IDS.length}.` },
+    ]);
+  });
+
+  it("gives grids their own cell limit", () => {
+    const grid = (rows: number, cols: number) => JSON.stringify(Array.from({ length: rows }, () => Array.from({ length: cols }, () => 1)));
+    const islands = sig("maxAreaOfIsland", [["grid", "List[List[int]]"]]);
+
+    expect(buildPanes(grid(8, 13), islands).panes.map((pane) => pane.model.kind)).toEqual(["matrix"]);
+    expect(buildPanes(grid(50, 50), islands).failures).toEqual([]);
+    expect(buildPanes(grid(51, 50), islands).failures).toEqual([
+      { paramName: "grid", reason: "grid has 2550 cells. Graphy draws up to 2500 cells." },
+    ]);
+  });
+
+  it("refuses graphs too dense to draw", () => {
+    const delay = sig("networkDelayTime", [["times", "List[List[int]]"], ["n", "int"], ["k", "int"]]);
+    const edges = (count: number) => JSON.stringify(Array.from({ length: count }, (_, i) => [1 + (i % 100), 1 + ((i * 7 + 1) % 100), 1]));
+
+    expect(buildPanes(`${edges(225)}\n100\n1`, delay).panes).toHaveLength(1);
+    const dense = buildPanes(`${edges(226)}\n100\n1`, delay);
+    expect(dense.panes).toEqual([]);
+    expect(dense.failures).toEqual([
+      { paramName: "times", reason: "times has 226 edges, too dense to draw. Graphy draws up to 225 edges." },
+    ]);
+  });
+
+  it("draws a sparse 100x100 adjacency matrix", () => {
+    const matrix = Array.from({ length: 100 }, (_, i) => Array.from({ length: 100 }, (_, j) => (i === j || Math.abs(i - j) === 1 ? 1 : 0)));
+    const result = buildPanes(JSON.stringify(matrix), sig("findCircleNum", [["isConnected", "List[List[int]]"]]));
+
+    expect(result.failures).toEqual([]);
+    expect(result.panes[0]?.model.kind).toBe("graph");
+  });
+
+  it("keeps the digits of integers beyond double precision in labels", () => {
+    const result = buildPanes("[9007199254740993,2,3]", sig("invertTree", [["root", "TreeNode"]]));
+
+    expect(result.panes[0]?.model.nodes[0]?.label).toBe("9007199254740993");
+  });
+
+  it("explains why nothing was drawn", () => {
+    const course = sig("canFinish", [["numCourses", "int"], ["prerequisites", "List[List[int]]"]]);
+    expect(buildPanes("4", course).failures).toEqual([{ paramName: "input", reason: "prerequisites is empty." }]);
+
+    const invert = sig("invertTree", [["root", "TreeNode"]]);
+    expect(buildPanes("hello world", invert).failures).toEqual([{ paramName: "input", reason: "root is not a valid binary tree." }]);
+
+    const parens = sig("isValid", [["s", "str"]]);
+    expect(buildPanes('"()"', parens).failures).toEqual([
+      { paramName: "input", reason: "This input has no tree, list, grid or graph to draw." },
+    ]);
   });
 
   it("surfaces scanner syntax failures instead of treating malformed input as a scalar", () => {
@@ -191,20 +268,27 @@ describe("buildPanes", () => {
     expect(result.panes[0]?.model.nodes).toEqual([]);
   });
 
+  it("draws nothing for opaque design, database and shell inputs", () => {
+    const nothing = [{ paramName: "input", reason: "This problem has no tree, list, grid or graph to draw." }];
+    const design = sig("", [["operations", "opaque"], ["arguments", "opaque"]]);
+    expect(buildPanes("[\"LRUCache\",\"put\",\"get\"]\n[[2],[1,1],[1]]", design, { override: "graph" })).toEqual({ panes: [], failures: nothing, detected: [] });
+    expect(buildPanes("{\"headers\":{\"Person\":[\"personId\"]},\"rows\":{\"Person\":[[1]]}}", sig("", [["input", "opaque"]])).failures).toEqual(nothing);
+  });
+
   it("returns a clean empty result for zero testcases", () => {
     expect(buildPanes("", null)).toEqual({ panes: [], failures: [], detected: [] });
   });
 
   it("uses matrix indices unless disabled", () => {
-    expect(buildPanes("[[1,0],[0,1]]", null).panes[0]?.model.matrix?.showIndices).toBe(true);
-    expect(buildPanes("[[1,0],[0,1]]", null, { showIndices: false }).panes[0]?.model.matrix?.showIndices).toBe(false);
+    expect(buildPanes("[[1,0,1],[0,1,0]]", null).panes[0]?.model.matrix?.showIndices).toBe(true);
+    expect(buildPanes("[[1,0,1],[0,1,0]]", null, { showIndices: false }).panes[0]?.model.matrix?.showIndices).toBe(false);
   });
 });
 
 describe("detectKinds", () => {
   it("detects each raw value leniently against the signature", () => {
     expect(detectKinds(["[3,5,1]", "5", "1"], LCA)).toEqual(["binary-tree", undefined, undefined]);
-    expect(detectKinds(["[1,null,2]", "[[1,0],[0,1]]", "[1,2]"], null)).toEqual(["binary-tree", "matrix", undefined]);
+    expect(detectKinds(["[1,null,2]", "[[1,0,1],[0,1,0]]", "[1,2]"], null)).toEqual(["binary-tree", "matrix", undefined]);
   });
 
   it("detects nothing for blank or unfinished values, matching the null that gets built", () => {
@@ -231,5 +315,36 @@ describe("graph panes", () => {
     const result = buildPanes("[[0,1],[1,2]]", null, { kinds: ["graph"] });
 
     expect(result.panes[0]?.model.edges.map((edge) => `${edge.from}-${edge.to}`)).toEqual(["a0-a1", "a1-a2"]);
+  });
+});
+
+describe("random pointer list panes", () => {
+  const COPY = parseSignature("class Node:\n    def __init__(self, x: int, next: 'Node' = None, random: 'Node' = None):\n        self.random = random\n\nclass Solution:\n    def copyRandomList(self, head: 'Optional[Node]') -> 'Optional[Node]':\n        ", "python3");
+
+  it("draws Copy List with Random Pointer as one list with random links", () => {
+    const result = buildPanes("[[7,null],[13,0],[11,4],[10,2],[1,0]]", COPY);
+
+    expect(result.failures).toEqual([]);
+    expect(result.detected).toEqual(["random-list"]);
+    expect(result.panes[0]?.model.links).toEqual({
+      a0: { next: "a1" },
+      a1: { next: "a2", random: "a0" },
+      a2: { next: "a3", random: "a4" },
+      a3: { next: "a4", random: "a2" },
+      a4: { random: "a0" },
+    });
+    expect(detectKinds(["[[1,1],[2,1]]"], COPY)).toEqual(["random-list"]);
+  });
+
+  it("draws an empty list and rejects a random list choice on other values", () => {
+    expect(buildPanes("[]", COPY).panes.map((pane) => pane.model.kind)).toEqual(["random-list"]);
+    expect(buildPanes("[1,2,3]", null, { kinds: ["random-list"] }).failures).toEqual([
+      { paramName: "arg 1", reason: "arg 1 is not a valid random pointer list." },
+    ]);
+  });
+
+  it("counts pairs against the node limit", () => {
+    const pairs = JSON.stringify(Array.from({ length: 101 }, (_, i) => [i, null]));
+    expect(buildPanes(pairs, COPY).failures[0]?.reason).toMatch(/101 nodes/);
   });
 });

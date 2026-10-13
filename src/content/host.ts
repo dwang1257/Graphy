@@ -1,18 +1,21 @@
 import { PANEL_CHANNEL, isPanelMessage, type ToPanel } from "../shared/protocol.js";
-import { DEFAULT_PANEL, loadPanelState, savePanelState, type PanelState } from "../settings/storage.js";
+import type { Theme, ThemeMode } from "../settings/schema.js";
+import { DEFAULT_PANEL, readPanelState, readThemeMode, savePanelState, type PanelState } from "../settings/storage.js";
+import { watchPageTheme } from "./pageTheme.js";
 import {
   RESIZE_CORNERS,
   RESIZE_HIT_PX,
-  SHELL_RADIUS_PX,
   SHRINK_EASE,
   SHRINK_MS,
-  TITLEBAR_PX,
   applyShellStyles,
   clampPanelBox,
   clipAnimation,
   createStyleWriter,
+  anchoredBox,
+  anchorOf,
   liveResizeRect,
   resizeHitPosition,
+  roundBox,
   shellClipPath,
   type Box,
   type ResizeCorner,
@@ -33,7 +36,11 @@ type Resize = {
 
 export interface PanelHostOptions {
   onOpenChange?: (open: boolean) => void;
+  topInset?: () => number;
 }
+
+const LAUNCHER_INSET_PX = 10;
+const PRELOAD_TIMEOUT_MS = 1500;
 
 const STYLE = `
 :host {
@@ -43,11 +50,22 @@ const STYLE = `
   --color-accent: oklch(46% 0.18 305);
   --color-accent-ink: oklch(98% 0.012 305);
   --color-focus: oklch(48% 0.2 305);
+  --color-edge: oklch(60% 0.01 255 / 0.45);
+  --color-panel: oklch(96% 0.018 72);
   --font-body: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+:host([data-theme="dark"]) {
+  --color-paper: oklch(21% 0.006 80);
+  --color-ink: oklch(96% 0.008 80);
+  --color-accent: oklch(78% 0.14 305);
+  --color-accent-ink: oklch(22% 0.01 80);
+  --color-focus: oklch(80% 0.16 305);
+  --color-edge: oklch(70% 0.008 80 / 0.32);
+  --color-panel: oklch(26% 0.006 80);
 }
 .layer {
   position: fixed;
-  z-index: 2147483647;
+  z-index: 39;
   left: 0;
   top: 0;
   width: 0;
@@ -58,14 +76,18 @@ const STYLE = `
   position: fixed;
   z-index: 0;
   border: 0;
-  border-radius: ${SHELL_RADIUS_PX}px;
   overflow: hidden;
-  clip-path: inset(0 round ${SHELL_RADIUS_PX}px);
-  box-shadow: none;
-  background: transparent;
+  background: var(--color-panel);
   display: none;
 }
 .shell[data-open="true"] { display: block; }
+.shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+  pointer-events: none;
+}
 .shell iframe {
   position: absolute;
   top: 0;
@@ -94,19 +116,18 @@ const STYLE = `
   appearance: none;
   -webkit-appearance: none;
   position: fixed;
-  z-index: 2147483645;
-  right: 20px;
-  bottom: 20px;
+  z-index: 39;
+  right: ${LAUNCHER_INSET_PX}px;
+  bottom: ${LAUNCHER_INSET_PX}px;
   height: 36px;
   padding: 0 14px;
   border: 1px solid var(--color-accent);
-  border-radius: 0;
   background: var(--color-accent);
   color: var(--color-accent-ink);
   font: 600 12px/34px var(--font-body);
   letter-spacing: 0;
   cursor: pointer;
-  box-shadow: none;
+  box-shadow: 0 2px 8px oklch(0% 0 0 / 0.24);
 }
 @media (hover: hover) {
   .launcher:hover { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-paper); }
@@ -122,10 +143,6 @@ const RESIZE_LABELS: Record<ResizeCorner, string> = {
   sw: "Resize panel from bottom left",
   se: "Resize panel from bottom right",
 };
-
-export function queuePanelMessage(pending: Map<string, ToPanel>, message: ToPanel): void {
-  pending.set(message.type === "shrunk" ? "shrunk" : "content", message);
-}
 
 function makeDiv(className: string): HTMLDivElement {
   const el = document.createElement("div");
@@ -152,6 +169,7 @@ function setHidden(el: HTMLElement, hidden: boolean): void {
 }
 
 export class PanelHost {
+  private readonly host = document.createElement("div");
   private readonly root: ShadowRoot;
   private readonly frameOrigin: string;
   private readonly write = createStyleWriter();
@@ -167,9 +185,9 @@ export class PanelHost {
   private readonly launcher = makeButton("launcher");
   private resizing: Resize | null = null;
   private state: PanelState = { ...DEFAULT_PANEL };
-  private anchor = { x: 0, y: 0 };
+  private painted = { x: 0, y: 0 };
   private ready = false;
-  private pending = new Map<string, ToPanel>();
+  private content: ToPanel | null = null;
   private saveTimer: number | undefined;
   private clipAnim: Animation | undefined;
   private clipSettled = true;
@@ -177,7 +195,12 @@ export class PanelHost {
   private moveRaf: number | null = null;
   private pendingDx = 0;
   private pendingDy = 0;
-  readonly restored: Promise<void>;
+  private theme: Theme = "light";
+  private mode: ThemeMode | null = null;
+  private openChosen = false;
+  private cancelPreload: (() => void) | undefined;
+  private readonly stopTheme: () => void;
+  readonly restored: Promise<boolean>;
 
   constructor(
     private frameUrl: string,
@@ -187,11 +210,10 @@ export class PanelHost {
     this.frameOrigin = `${frameLocation.protocol}//${frameLocation.host}`;
     document.getElementById(HOST_ID)?.remove();
 
-    const host = document.createElement("div");
-    host.id = HOST_ID;
-    host.style.cssText = "all: initial; position: static;";
-    this.root = host.attachShadow({ mode: "closed" });
-    (document.body ?? document.documentElement).appendChild(host);
+    this.host.id = HOST_ID;
+    this.host.style.cssText = "all: initial; position: static;";
+    this.root = this.host.attachShadow({ mode: "closed" });
+    (document.body ?? document.documentElement).appendChild(this.host);
 
     const style = document.createElement("style");
     style.textContent = STYLE;
@@ -201,46 +223,67 @@ export class PanelHost {
     for (const hit of Object.values(this.resizeHits)) hit.addEventListener("pointerdown", this.onResizePointerDown);
     this.launcher.textContent = "Graphy";
     this.launcher.addEventListener("click", () => this.open());
+    this.launcher.addEventListener("pointerenter", this.ensureFrame);
+    this.launcher.addEventListener("focus", this.ensureFrame);
 
     this.layer.append(this.shell, ...RESIZE_CORNERS.map((corner) => this.resizeHits[corner]));
     this.root.append(style, this.layer, this.launcher);
     window.addEventListener("message", this.onMessage);
     window.addEventListener("resize", this.clamp);
+    this.stopTheme = watchPageTheme(this.setPageTheme);
     this.restored = this.restore();
   }
 
-  private async restore(): Promise<void> {
-    this.state = await loadPanelState();
-    if (this.state.x < 0 || this.state.y < 0) this.placeDefault();
+  private setPageTheme = (theme: Theme): void => {
+    this.theme = theme;
+    this.host.dataset.theme = theme;
+    if (this.ready) this.send({ channel: PANEL_CHANNEL, type: "theme", theme });
+  };
+
+  private async restore(): Promise<boolean> {
+    const [saved, mode] = await Promise.all([readPanelState(), readThemeMode()]);
+    this.mode = mode;
+    const restored = saved ?? DEFAULT_PANEL;
+    this.state = { ...restored, open: this.openChosen ? this.state.open : restored.open };
     if (this.state.open) this.ensureFrame();
+    else this.schedulePreload();
     this.clamp();
+    if (this.ready) this.send({ channel: PANEL_CHANNEL, type: "shrunk", shrunk: this.state.shrunk });
+    return saved !== null;
   }
 
-  private ensureFrame(): void {
+  private schedulePreload(): void {
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(this.ensureFrame, { timeout: PRELOAD_TIMEOUT_MS });
+      this.cancelPreload = () => window.cancelIdleCallback(id);
+      return;
+    }
+    const id = window.setTimeout(this.ensureFrame, PRELOAD_TIMEOUT_MS);
+    this.cancelPreload = () => window.clearTimeout(id);
+  }
+
+  private ensureFrame = (): void => {
     if (this.frame.getAttribute("src")) return;
-    this.frame.src = this.frameUrl;
-  }
+    const mode = this.mode ? `&mode=${this.mode}` : "";
+    this.frame.src = `${this.frameUrl}#theme=${this.theme}${mode}`;
+  };
 
-  private placeDefault(): void {
-    this.state.x = Math.max(16, window.innerWidth - this.state.width - 24);
-    this.state.y = Math.max(16, window.innerHeight - this.state.height - 24);
-  }
-
-  private layout(box: Box = this.state, clipPath?: string): void {
+  private layout(box: Box = this.clampedBox(), clipPath?: string): void {
     applyShellStyles(this.shell, this.frame, { ...this.state, ...box }, {
       settle: this.clipSettled && this.state.shrunk,
       clipPath: clipPath ?? (this.clipSettled ? undefined : false),
       write: this.write,
     });
-    this.anchor = { x: box.x, y: box.y };
-    this.write(this.layer, { transform: "" });
+    this.painted = { x: box.x, y: box.y };
+    this.write(this.layer, { top: `${this.options.topInset?.() ?? 0}px`, transform: "" });
     setHidden(this.launcher, this.state.open);
     this.syncHits(box);
   }
 
   private paintOffset(): void {
-    const dx = this.state.x - this.anchor.x;
-    const dy = this.state.y - this.anchor.y;
+    const box = anchoredBox(this.state, this.viewport());
+    const dx = box.x - this.painted.x;
+    const dy = box.y - this.painted.y;
     this.write(this.layer, { transform: dx === 0 && dy === 0 ? "" : `translate3d(${dx}px, ${dy}px, 0px)` });
   }
 
@@ -257,12 +300,13 @@ export class PanelHost {
       return;
     }
     this.abortResize();
-    const from = shellClipPath(this.state.height, !shrunk);
-    const to = shellClipPath(this.state.height, shrunk);
     this.state.shrunk = shrunk;
+    const box = this.clampedBox();
+    const from = shellClipPath(box.height, !shrunk);
+    const to = shellClipPath(box.height, shrunk);
     this.clipAnim?.cancel();
     this.clipSettled = false;
-    this.layout(this.state, from);
+    this.layout(box, from);
 
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.clipAnim = this.shell.animate(clipAnimation(from, to), {
@@ -281,36 +325,32 @@ export class PanelHost {
   }
 
   private viewport(): { width: number; height: number } {
-    return { width: window.innerWidth, height: window.innerHeight };
+    return { width: window.innerWidth, height: window.innerHeight - (this.options.topInset?.() ?? 0) };
   }
 
   private clampedBox(): Box {
-    const { x, y, width, height, shrunk } = this.state;
-    const next = clampPanelBox({ x, y, width, height: shrunk ? TITLEBAR_PX : height }, this.viewport());
-    return { x: next.x, y: next.y, width: next.width, height: shrunk ? height : next.height };
+    const viewport = this.viewport();
+    return clampPanelBox(anchoredBox(this.state, viewport), viewport, this.state.shrunk);
   }
 
   private clamp = (): void => {
     if (this.resizing) return;
-    Object.assign(this.state, this.clampedBox());
     this.apply();
   };
 
   private moveBy(dx: number, dy: number): void {
     if (this.resizing) return;
-    this.state.x += dx;
-    this.state.y += dy;
-    const next = this.clampedBox();
-    const resized = next.width !== this.state.width || next.height !== this.state.height;
-    Object.assign(this.state, next);
-    if (resized) this.apply();
-    else this.paintOffset();
+    const current = this.clampedBox();
+    const viewport = this.viewport();
+    const next = clampPanelBox({ ...current, x: current.x + dx, y: current.y + dy }, viewport, this.state.shrunk);
+    Object.assign(this.state, anchorOf(next, viewport));
+    this.paintOffset();
   }
 
   private syncHits(box: Box): void {
     const hidden = !this.state.open || this.state.shrunk || !this.clipSettled;
     for (const corner of RESIZE_CORNERS) {
-      const pos = resizeHitPosition(box, corner);
+      const pos = resizeHitPosition(box, corner, this.viewport());
       const hit = this.resizeHits[corner];
       this.write(hit, { left: `${pos.left}px`, top: `${pos.top}px` });
       setHidden(hit, hidden);
@@ -322,11 +362,17 @@ export class PanelHost {
       hit.addEventListener("pointermove", this.onResizePointerMove);
       hit.addEventListener("pointerup", this.onResizePointerUp);
       hit.addEventListener("pointercancel", this.onResizePointerUp);
+      hit.addEventListener("lostpointercapture", this.onResizePointerUp);
+      window.addEventListener("pointerup", this.onResizePointerUp);
+      window.addEventListener("pointercancel", this.onResizePointerUp);
       return;
     }
     hit.removeEventListener("pointermove", this.onResizePointerMove);
     hit.removeEventListener("pointerup", this.onResizePointerUp);
     hit.removeEventListener("pointercancel", this.onResizePointerUp);
+    hit.removeEventListener("lostpointercapture", this.onResizePointerUp);
+    window.removeEventListener("pointerup", this.onResizePointerUp);
+    window.removeEventListener("pointercancel", this.onResizePointerUp);
   }
 
   private cancelResizeFrame(): void {
@@ -347,7 +393,8 @@ export class PanelHost {
   }
 
   private onResizePointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0 || this.state.shrunk || !this.clipSettled || this.resizing) return;
+    if (event.button !== 0 || this.state.shrunk || !this.clipSettled) return;
+    this.finishResize();
     const corner = RESIZE_CORNERS.find((candidate) => this.resizeHits[candidate] === event.currentTarget);
     if (!corner) return;
     const hit = this.resizeHits[corner];
@@ -357,9 +404,8 @@ export class PanelHost {
     try {
       hit.setPointerCapture(event.pointerId);
     } catch {}
-    const { x, y, width, height } = this.state;
     this.resizing = {
-      start: { x, y, width, height },
+      start: this.clampedBox(),
       corner,
       hit,
       pointerId: event.pointerId,
@@ -381,7 +427,7 @@ export class PanelHost {
   }
 
   private trackResizePointer(event: PointerEvent): void {
-    if (!this.resizing || event.type === "pointercancel") return;
+    if (!this.resizing || (event.type !== "pointermove" && event.type !== "pointerup")) return;
     this.resizing.pointerX = event.clientX;
     this.resizing.pointerY = event.clientY;
   }
@@ -397,16 +443,20 @@ export class PanelHost {
   };
 
   private onResizePointerUp = (event: PointerEvent): void => {
+    if (this.resizing?.pointerId !== event.pointerId) return;
+    this.trackResizePointer(event);
+    this.finishResize();
+  };
+
+  private finishResize(): void {
     const resizing = this.resizing;
     if (!resizing) return;
-    this.cancelResizeFrame();
-    this.trackResizePointer(event);
-    this.listenResize(resizing.hit, false);
-    this.resizing = null;
-    Object.assign(this.state, this.liveRect(resizing));
+    this.abortResize();
+    const box = roundBox(this.liveRect(resizing));
+    Object.assign(this.state, { width: box.width, height: box.height }, anchorOf(box, this.viewport()));
     this.persist();
     this.apply();
-  };
+  }
 
   private flushMove(): void {
     if (this.moveRaf !== null) {
@@ -428,6 +478,7 @@ export class PanelHost {
 
   private setOpen(open: boolean): void {
     const changed = this.state.open !== open;
+    this.openChosen = true;
     this.state.open = open;
     if (open) this.ensureFrame();
     this.apply();
@@ -451,12 +502,15 @@ export class PanelHost {
     this.setOpen(!this.state.open);
   }
 
+  resize(width: number, height: number): void {
+    Object.assign(this.state, { width, height });
+    this.apply();
+    this.persist();
+  }
+
   send(message: ToPanel): void {
-    if (!this.ready) {
-      queuePanelMessage(this.pending, message);
-      return;
-    }
-    this.frame.contentWindow?.postMessage(message, this.frameOrigin);
+    if (message.type === "snapshot" || message.type === "clear") this.content = message;
+    if (this.ready) this.frame.contentWindow?.postMessage(message, this.frameOrigin);
   }
 
   destroy(): void {
@@ -464,6 +518,8 @@ export class PanelHost {
     this.abortResize();
     window.removeEventListener("message", this.onMessage);
     window.removeEventListener("resize", this.clamp);
+    this.stopTheme();
+    this.cancelPreload?.();
     if (this.moveRaf !== null) cancelAnimationFrame(this.moveRaf);
     document.getElementById(HOST_ID)?.remove();
   }
@@ -476,10 +532,9 @@ export class PanelHost {
     switch (data.type) {
       case "ready": {
         this.ready = true;
-        const queued = [...this.pending.values()];
-        this.pending.clear();
-        for (const message of queued) this.send(message);
+        if (this.content) this.send(this.content);
         this.send({ channel: PANEL_CHANNEL, type: "shrunk", shrunk: this.state.shrunk });
+        this.send({ channel: PANEL_CHANNEL, type: "theme", theme: this.theme });
         break;
       }
       case "close":
@@ -496,6 +551,8 @@ export class PanelHost {
         break;
       case "persist":
         this.flushMove();
+        this.state.left = Math.round(this.state.left);
+        this.state.bottom = Math.round(this.state.bottom);
         this.layout();
         this.persist();
         break;

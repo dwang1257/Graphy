@@ -5,9 +5,10 @@ const panelMessages: Array<{ channel: string; type: string }> = [];
 const scripts: Array<{ src: string; fireLoad(): void }> = [];
 
 const hosts: FakePanelHost[] = [];
+const storage = { saved: true };
 
 class FakePanelHost {
-  restored = Promise.resolve();
+  restored = Promise.resolve(storage.saved);
   isOpen = false;
   private readonly onOpenChange?: (open: boolean) => void;
 
@@ -34,7 +35,6 @@ class FakePanelHost {
   destroy(): void {}
 
   send(message: { channel: string; type: string }): void {
-    if (!this.isOpen && message.type === "snapshot") return;
     panelMessages.push(message);
   }
 }
@@ -44,9 +44,6 @@ vi.mock("./pageTrace.js", () => ({
   notifyPageHooks: (enabled: boolean) => pageMessages.push(`hooks:${enabled}`),
   notifyPageTrace: (enabled: boolean) => pageMessages.push(`trace:${enabled}`),
 }));
-vi.mock("../settings/storage.js", () => ({
-  loadAutoOpen: () => Promise.resolve(false),
-}));
 
 function fakeNavigation(locationState: { pathname: string }) {
   const listeners: Array<() => void> = [];
@@ -54,9 +51,12 @@ function fakeNavigation(locationState: { pathname: string }) {
     addEventListener: (type: string, listener: () => void) => {
       if (type === "currententrychange") listeners.push(listener);
     },
+    removeEventListener: (type: string, listener: () => void) => {
+      if (type === "currententrychange") listeners.splice(listeners.indexOf(listener), 1);
+    },
     go: (path: string) => {
       locationState.pathname = path;
-      for (const listener of listeners) listener();
+      for (const listener of [...listeners]) listener();
     },
   };
 }
@@ -68,10 +68,12 @@ afterEach(() => {
   panelMessages.length = 0;
   scripts.length = 0;
   hosts.length = 0;
+  storage.saved = true;
 });
 
-function installContentPage(pathname: string) {
+function installContentPage(pathname: string, options: { challenge?: boolean } = {}) {
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  const runtimeListeners: Array<(message: unknown) => void> = [];
   const locationState = { pathname, origin: "https://leetcode.com" };
   const navigationState = fakeNavigation(locationState);
   const fakeWindow = {
@@ -79,6 +81,10 @@ function installContentPage(pathname: string) {
       const entries = listeners.get(type) ?? [];
       entries.push(listener);
       listeners.set(type, entries);
+    },
+    removeEventListener: (type: string, listener: (...args: unknown[]) => void) => {
+      const entries = listeners.get(type) ?? [];
+      entries.splice(entries.indexOf(listener), 1);
     },
   };
   const fakeDocument = {
@@ -108,19 +114,43 @@ function installContentPage(pathname: string) {
       };
     },
     getElementById: () => null,
+    querySelector: (selector: string) =>
+      options.challenge && selector.includes("challenge-platform") ? {} : null,
   };
 
   vi.stubGlobal("window", fakeWindow);
   vi.stubGlobal("document", fakeDocument);
   vi.stubGlobal("location", locationState);
   vi.stubGlobal("navigation", navigationState);
-  vi.stubGlobal("chrome", {
-    runtime: {
-      getURL: (path: string) => `chrome-extension://graphy/${path}`,
-      onMessage: { addListener: () => undefined },
+  const runtime: { id?: string; getURL(path: string): string; onMessage: { addListener(listener: (message: unknown) => void): void } } = {
+    id: "graphy",
+    getURL: (path: string) => {
+      if (!runtime.id) throw new Error("Extension context invalidated.");
+      return `chrome-extension://graphy/${path}`;
     },
-  });
-  return { listeners, navigationState, fakeWindow };
+    onMessage: { addListener: (listener) => runtimeListeners.push(listener) },
+  };
+  vi.stubGlobal("chrome", { runtime });
+  const toggle = () => {
+    for (const listener of runtimeListeners) listener({ type: "graphy:toggle" });
+  };
+  const postPage = (data: unknown) => {
+    for (const listener of listeners.get("message") ?? []) {
+      listener({ source: fakeWindow, origin: "https://leetcode.com", data });
+    }
+  };
+  const invalidate = () => {
+    delete runtime.id;
+  };
+  return { listeners, navigationState, fakeWindow, toggle, postPage, invalidate };
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+}
+
+function snapshotOf(cases: string[], params: Array<{ name: string; type: string }> = []) {
+  return { channel: "graphy:page", type: "snapshot", payload: { cases, code: "", lang: "python3", slug: "s", source: "editor", at: 1, params } };
 }
 
 test("enables tracing and hooks once the lazily injected page script loads on first open", async () => {
@@ -222,13 +252,132 @@ test("injects once on problem entry, toggles hooks across SPA navigation, and cl
   expect(panelMessages.filter((message) => message.type === "clear")).toHaveLength(2);
 });
 
-test("does not forward page snapshots while the panel is closed", async () => {
-  const { listeners, fakeWindow } = installContentPage("/problems/first/");
-
+test("ignores the toolbar toggle off problem pages and mounts on problem pages", async () => {
+  const { toggle, navigationState } = installContentPage("/problemset/");
   await import("./index.js");
-  const payload = { cases: ["[1]"], code: "", lang: "cpp", slug: "first", source: "editor", at: 1 };
-  for (const listener of listeners.get("message") ?? []) {
-    listener({ source: fakeWindow, origin: "https://leetcode.com", data: { channel: "graphy:page", type: "snapshot", payload } });
-  }
+
+  toggle();
+  expect(hosts).toHaveLength(0);
+
+  navigationState.go("/problems/two-sum/");
+  await settle();
+  expect(hosts).toHaveLength(1);
+  toggle();
+  expect(hosts[0]?.isOpen).toBe(true);
+});
+
+test("mounts on contest problem pages", async () => {
+  const { navigationState } = installContentPage("/contest/weekly-contest-400/problems/two-sum/");
+  await import("./index.js");
+  expect(hosts).toHaveLength(1);
+
+  navigationState.go("/contest/weekly-contest-400/");
+  await settle();
+  navigationState.go("/contest/weekly-contest-400/problems/other/description/");
+  await settle();
+  expect(hosts).toHaveLength(2);
+});
+
+test("does not mount on the Cloudflare security verification page", async () => {
+  const { toggle } = installContentPage("/problems/path-sum/description/", { challenge: true });
+  await import("./index.js");
+  await settle();
+  toggle();
+  expect(hosts).toHaveLength(0);
+  expect(scripts).toHaveLength(0);
+});
+
+test("keeps the panel closed once a panel state was saved", async () => {
+  const { postPage } = installContentPage("/problems/invert-binary-tree/");
+  await import("./index.js");
+  await settle();
+
+  expect(scripts).toHaveLength(0);
+  postPage(snapshotOf(["[4,2,7,1,3,6,9]"], [{ name: "root", type: "TreeNode" }]));
+  expect(hosts[0]?.isOpen).toBe(false);
+});
+
+test("on first run, reads the page while closed and opens only when a structure is detected", async () => {
+  storage.saved = false;
+  const { postPage, navigationState } = installContentPage("/problems/two-sum/");
+  await import("./index.js");
+  await settle();
+
+  expect(scripts).toHaveLength(1);
+  scripts[0]?.fireLoad();
+  expect(pageMessages).toEqual(["trace:false", "hooks:true"]);
+
+  postPage(snapshotOf(["[2,7,11,15]\n9"], [{ name: "nums", type: "integer[]" }, { name: "target", type: "integer" }]));
+  expect(hosts[0]?.isOpen).toBe(false);
+
+  navigationState.go("/problems/invert-binary-tree/");
+  await settle();
+  postPage(snapshotOf(["[4,2,7,1,3,6,9]"], [{ name: "root", type: "TreeNode" }]));
+  expect(hosts[0]?.isOpen).toBe(true);
+  expect(pageMessages.slice(-2)).toEqual(["trace:true", "hooks:true"]);
+
+  hosts[0]?.close();
+  expect(pageMessages.slice(-2)).toEqual(["trace:false", "hooks:false"]);
+  postPage(snapshotOf(["[1,2,3]"], [{ name: "root", type: "TreeNode" }]));
+  expect(hosts[0]?.isOpen).toBe(false);
+});
+
+test("on first run, hands the snapshot read while closed to a panel opened by hand", async () => {
+  storage.saved = false;
+  const { postPage, toggle } = installContentPage("/problems/two-sum/");
+  await import("./index.js");
+  await settle();
+  scripts[0]?.fireLoad();
+  const twoSum = snapshotOf(["[2,7,11,15]\n9"], [{ name: "nums", type: "integer[]" }, { name: "target", type: "integer" }]);
+
+  postPage(twoSum);
+  toggle();
+  expect(hosts[0]?.isOpen).toBe(true);
+  expect(panelMessages).toEqual([{ channel: "graphy:panel", type: "snapshot", payload: twoSum.payload }]);
+});
+
+test("on first run, opens for a structure only the code signature reveals", async () => {
+  storage.saved = false;
+  const { postPage } = installContentPage("/problems/copy-list-with-random-pointer/");
+  await import("./index.js");
+  await settle();
+  scripts[0]?.fireLoad();
+  const pairs = snapshotOf(["[[7,null],[13,0]]"]);
+
+  postPage(pairs);
+  expect(hosts[0]?.isOpen).toBe(false);
+  postPage({ ...pairs, payload: { ...pairs.payload, code: "class Solution:\n    def copyRandomList(self, head: 'Optional[Node]') -> 'Optional[Node]':\n        head.next.random" } });
+  expect(hosts[0]?.isOpen).toBe(true);
+});
+
+test("tears down quietly after the extension context is invalidated", async () => {
+  const { navigationState, invalidate, listeners } = installContentPage("/problems/first/");
+  await import("./index.js");
+  await settle();
+  hosts[0]?.open();
+  scripts[0]?.fireLoad();
+  const destroy = vi.spyOn(hosts[0]!, "destroy");
+
+  invalidate();
+  expect(() => navigationState.go("/problemset/")).not.toThrow();
+  expect(destroy).toHaveBeenCalledTimes(1);
+  expect(pageMessages.slice(-2)).toEqual(["trace:false", "hooks:false"]);
+  expect(listeners.get("message")).toEqual([]);
+
+  expect(() => navigationState.go("/problems/second/")).not.toThrow();
+  expect(hosts).toHaveLength(1);
+});
+
+test("drops page snapshots once the extension context is invalidated", async () => {
+  const { invalidate, postPage } = installContentPage("/problems/first/");
+  await import("./index.js");
+  await settle();
+  hosts[0]?.open();
+  scripts[0]?.fireLoad();
+  const destroy = vi.spyOn(hosts[0]!, "destroy");
+
+  invalidate();
+  postPage(snapshotOf(["[1]"]));
   expect(panelMessages).toEqual([]);
+  expect(destroy).toHaveBeenCalledTimes(1);
 });

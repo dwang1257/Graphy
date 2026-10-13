@@ -1,5 +1,4 @@
 export const TITLEBAR_PX = 40;
-export const SHELL_RADIUS_PX = 12;
 export const SHRINK_MS = 160;
 export const SHRINK_EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
 export const MIN_PANEL_WIDTH = 280;
@@ -8,6 +7,7 @@ export const RESIZE_HIT_PX = 16;
 export const RESIZE_HIT_INSET_PX = 4;
 
 export type Box = { x: number; y: number; width: number; height: number };
+export type Anchor = { left: number; bottom: number };
 type Size = { width: number; height: number };
 type Point = { left: number; top: number };
 
@@ -43,7 +43,7 @@ export function clipAnimation(from: string, to: string): Keyframe[] {
 
 export function shellClipPath(height: number, shrunk: boolean, settle = false): string {
   const bottom = !shrunk || settle ? 0 : Math.max(0, height - TITLEBAR_PX);
-  return `inset(0px 0px ${bottom}px 0px round ${SHELL_RADIUS_PX}px)`;
+  return `inset(0px 0px ${bottom}px 0px)`;
 }
 
 export function applyShellStyles(
@@ -71,21 +71,41 @@ export function applyShellStyles(
   write(frame, { width: `${state.width}px`, height: `${state.height}px` });
 }
 
-export function clampPanelBox(box: Box, viewport: Size): Box {
+export function clampPanelBox(box: Box, viewport: Size, shrunk = false): Box {
   const width = Math.min(Math.max(MIN_PANEL_WIDTH, box.width), Math.max(MIN_PANEL_WIDTH, viewport.width));
   const height = Math.min(Math.max(MIN_PANEL_HEIGHT, box.height), Math.max(MIN_PANEL_HEIGHT, viewport.height));
+  const visibleHeight = shrunk ? TITLEBAR_PX : height;
   return {
     x: Math.min(Math.max(0, box.x), Math.max(0, viewport.width - width)),
-    y: Math.min(Math.max(0, box.y), Math.max(0, viewport.height - height)),
+    y: Math.min(Math.max(0, box.y), Math.max(0, viewport.height - visibleHeight)),
     width,
     height,
   };
 }
 
-export function resizeHitPosition(box: Box, corner: ResizeCorner): Point {
+export function anchoredBox(anchor: Anchor & Size, viewport: Size): Box {
   return {
-    left: corner.includes("w") ? box.x + RESIZE_HIT_INSET_PX - RESIZE_HIT_PX : box.x + box.width - RESIZE_HIT_INSET_PX,
-    top: corner.includes("n") ? box.y + RESIZE_HIT_INSET_PX - RESIZE_HIT_PX : box.y + box.height - RESIZE_HIT_INSET_PX,
+    x: anchor.left,
+    y: viewport.height - anchor.height - anchor.bottom,
+    width: anchor.width,
+    height: anchor.height,
+  };
+}
+
+export function anchorOf(box: Box, viewport: Size): Anchor {
+  return { left: box.x, bottom: viewport.height - box.y - box.height };
+}
+
+export function roundBox(box: Box): Box {
+  return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
+}
+
+export function resizeHitPosition(box: Box, corner: ResizeCorner, viewport: Size): Point {
+  const left = corner.includes("w") ? box.x + RESIZE_HIT_INSET_PX - RESIZE_HIT_PX : box.x + box.width - RESIZE_HIT_INSET_PX;
+  const top = corner.includes("n") ? box.y + RESIZE_HIT_INSET_PX - RESIZE_HIT_PX : box.y + box.height - RESIZE_HIT_INSET_PX;
+  return {
+    left: Math.min(Math.max(0, left), viewport.width - RESIZE_HIT_PX),
+    top: Math.min(Math.max(0, top), viewport.height - RESIZE_HIT_PX),
   };
 }
 

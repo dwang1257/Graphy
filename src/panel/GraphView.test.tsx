@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PLACEHOLDER } from "../core/dot/paintRoles.js";
 import { initialTopology } from "../core/scene.js";
 import type { TraceFrame } from "../core/trace.js";
-import { DEFAULT_SETTINGS } from "../settings/schema.js";
+import { DEFAULT_SETTINGS, THEME_COLORS } from "../settings/schema.js";
 import { GESTURE_CLASS, GESTURE_IDLE_MS, GraphView } from "./GraphView.js";
 import { svgPaint, type SvgPaint } from "./svgPaint.js";
 
@@ -34,9 +34,9 @@ function stageBox(width: number, height: number): void {
   stage.getBoundingClientRect = () => ({ width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) });
 }
 
-async function show(paint: SvgPaint, fitKey = "a", traceFrame: TraceFrame | null = null): Promise<void> {
+async function show(paint: SvgPaint, fitKey = "a", traceFrame: TraceFrame | null = null, svg = SVG): Promise<void> {
   await act(async () => {
-    render(<GraphView svg={SVG} fitKey={fitKey} paint={paint} traceFrame={traceFrame} />, container);
+    render(<GraphView svg={svg} fitKey={fitKey} paint={paint} traceFrame={traceFrame} />, container);
   });
 }
 
@@ -74,20 +74,29 @@ afterEach(() => {
 
 describe("GraphView", () => {
   it("paints placeholder roles with the palette and strips event handlers", async () => {
-    await show(svgPaint(DEFAULT_SETTINGS.light, null, undefined));
+    await show(svgPaint("light", DEFAULT_SETTINGS.light, null, undefined));
     expect(ellipse().getAttribute("fill")).toBe(DEFAULT_SETTINGS.light.nodeFill);
-    expect(ellipse().getAttribute("stroke")).toBe(DEFAULT_SETTINGS.light.nodeStroke);
+    expect(ellipse().getAttribute("stroke")).toBe(THEME_COLORS.light.nodeStroke);
     expect(container.querySelector("text")?.hasAttribute("onclick")).toBe(false);
   });
 
+  it("exposes the graph as a labelled image", async () => {
+    await act(async () => {
+      render(<GraphView svg={SVG} fitKey="a" paint={svgPaint("light", DEFAULT_SETTINGS.light, null, undefined)} label="Binary tree, 1 node" />, container);
+    });
+    const stage = container.querySelector(".stage")!;
+    expect(stage.getAttribute("role")).toBe("img");
+    expect(stage.getAttribute("aria-label")).toBe("Binary tree, 1 node");
+  });
+
   it("repaints colors in place, keeping the live svg and its trace overlay", async () => {
-    await show(svgPaint(DEFAULT_SETTINGS.light, null, undefined), "a", frame);
+    await show(svgPaint("light", DEFAULT_SETTINGS.light, null, undefined), "a", frame);
     const svg = container.querySelector("svg");
     const node = container.querySelector("g.node")!;
     expect(node.getAttribute("data-graphy-state")).toBe("visited");
     expect(node.getAttribute("data-graphy-tone")).toBe("light");
 
-    await show(svgPaint({ ...DEFAULT_SETTINGS.light, nodeFill: "#111111" }, null, undefined), "a", frame);
+    await show(svgPaint("light", { ...DEFAULT_SETTINGS.light, nodeFill: "#111111" }, null, undefined), "a", frame);
     expect(container.querySelector("svg")).toBe(svg);
     expect(ellipse().getAttribute("fill")).toBe("#111111");
     expect(node.getAttribute("data-graphy-state")).toBe("visited");
@@ -95,7 +104,7 @@ describe("GraphView", () => {
   });
 
   it("does not re-render for identical props", async () => {
-    const paint = svgPaint(DEFAULT_SETTINGS.light, null, undefined);
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
     await show(paint);
     ellipse().setAttribute("data-probe", "kept");
     await show(paint);
@@ -103,7 +112,7 @@ describe("GraphView", () => {
   });
 
   it("flags the viewport while a wheel gesture is active", async () => {
-    await show(svgPaint(DEFAULT_SETTINGS.light, null, undefined));
+    await show(svgPaint("light", DEFAULT_SETTINGS.light, null, undefined));
     const stage = container.querySelector(".stage")!;
     stage.dispatchEvent(new dom.WheelEvent("wheel", { deltaY: 10, cancelable: true }) as unknown as Event);
     expect(viewport().classList.contains(GESTURE_CLASS)).toBe(true);
@@ -116,7 +125,7 @@ describe("GraphView", () => {
   });
 
   it("refits on resize once per frame until the user moves the view", async () => {
-    await show(svgPaint(DEFAULT_SETTINGS.light, null, undefined));
+    await show(svgPaint("light", DEFAULT_SETTINGS.light, null, undefined));
     stageBox(424, 224);
     resize?.();
     resize?.();
@@ -132,7 +141,84 @@ describe("GraphView", () => {
     vi.advanceTimersByTime(16);
     expect(viewport().style.transform).toBe(zoomed);
 
-    await show(svgPaint(DEFAULT_SETTINGS.light, null, undefined), "b");
+    await show(svgPaint("light", DEFAULT_SETTINGS.light, null, undefined), "b");
     expect(viewport().style.transform).not.toBe(zoomed);
+  });
+
+  it("only zooms out, never in, when a trace step swaps the layout under the same fit key", async () => {
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
+    await show(paint);
+    stageBox(424, 224);
+    await show(paint, "b");
+    expect(viewport().style.transform).toBe("translate(52px, 32px) scale(1.6)");
+
+    await show(paint, "b", null, SVG.replace('width="200"', 'width="400"'));
+    expect(viewport().style.transform).toBe("translate(12px, 62px) scale(1)");
+
+    await show(paint, "b", null, SVG.replace('width="200"', 'width="100"'));
+    expect(viewport().style.transform).toBe("translate(12px, 62px) scale(1)");
+
+    await show(paint, "c", null, SVG.replace('width="200"', 'width="100"'));
+    expect(viewport().style.transform).toBe("translate(132px, 32px) scale(1.6)");
+  });
+
+  it("refits once a stage that was hidden when the view changed gets its size back", async () => {
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
+    await show(paint);
+    stageBox(424, 224);
+    const stage = container.querySelector(".stage")!;
+    stage.dispatchEvent(new dom.WheelEvent("wheel", { deltaY: 10, cancelable: true }) as unknown as Event);
+    vi.advanceTimersByTime(16);
+    stageBox(0, 0);
+    await show(paint, "b");
+    stageBox(424, 224);
+    resize?.();
+    vi.advanceTimersByTime(16);
+    expect(viewport().style.transform).toBe("translate(52px, 32px) scale(1.6)");
+  });
+
+  it("re-attaches the live svg after settling a trace step so stale label paint is dropped", async () => {
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
+    await show(paint);
+    const svg = container.querySelector("svg");
+    const append = vi.spyOn(viewport(), "append");
+    await show(paint, "a", { ...frame });
+    expect(append).toHaveBeenCalledWith(svg);
+    expect(viewport().children.length).toBe(1);
+  });
+
+  it("fits around content that overflows the svg box, such as pointer badges", async () => {
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
+    await show(paint);
+    stageBox(264, 224);
+    const svg = container.querySelector("svg") as unknown as SVGSVGElement;
+    svg.getBBox = () => ({ x: -20, y: -10, width: 240, height: 110 }) as DOMRect;
+    await show(paint, "b");
+    expect(viewport().style.transform).toBe("translate(32px, 67px) scale(1)");
+  });
+
+  it("refits when a trace frame's overlay leaves the stage until the user moves the view", async () => {
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
+    await show(paint);
+    stageBox(264, 224);
+    await show(paint, "b");
+    expect(viewport().style.transform).toBe("translate(12px, 52px) scale(1.2)");
+
+    const svg = container.querySelector("svg") as unknown as SVGSVGElement;
+    svg.getBBox = () => ({ x: 0, y: 0, width: 210, height: 100 }) as DOMRect;
+    await show(paint, "b", { ...frame });
+    expect(viewport().style.transform).toBe("translate(12px, 52px) scale(1.2)");
+
+    svg.getBBox = () => ({ x: -20, y: -10, width: 240, height: 110 }) as DOMRect;
+    await show(paint, "b", { ...frame });
+    expect(viewport().style.transform).toBe("translate(32px, 67px) scale(1)");
+
+    const stage = container.querySelector(".stage")!;
+    stage.dispatchEvent(new dom.WheelEvent("wheel", { deltaY: 10, cancelable: true }) as unknown as Event);
+    vi.advanceTimersByTime(16);
+    const zoomed = viewport().style.transform;
+    svg.getBBox = () => ({ x: -200, y: -10, width: 420, height: 110 }) as DOMRect;
+    await show(paint, "b", { ...frame });
+    expect(viewport().style.transform).toBe(zoomed);
   });
 });

@@ -1,4 +1,4 @@
-const PARENT_ORIGINS = new Set(["https://leetcode.com", "https://leetcode.cn"]);
+const PARENT_ORIGINS = new Set(["https://leetcode.com"]);
 
 export function isAllowedParentOrigin(origin: string): boolean {
   return PARENT_ORIGINS.has(origin);

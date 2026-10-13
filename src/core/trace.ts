@@ -1,11 +1,9 @@
-import { cellId, childrenOf, initialTopology, layoutKeyOf, visibleIds, type NodeKind, type SceneNode, type SceneTopology } from "./scene.js";
+import { cellId, childrenOf, initialTopology, kindOf, layoutKeyOf, visibleIds, type NodeKind, type SceneNode, type SceneTopology } from "./scene.js";
 import { TRACE_SENTINEL, traceLines } from "./traceWire.js";
 import { graphLabel } from "./parse/graph.js";
 import type { Links, NodeLinks, Pane } from "./types.js";
 
-export const MAX_TRACE_TEXT = 256 * 1024;
 export const MAX_TRACE_FRAMES = 4_000;
-const MAX_MANUAL_REFS = 100;
 const MAX_LABEL = 12;
 
 export interface TraceFrame {
@@ -19,6 +17,7 @@ export interface TraceFrame {
   dimmed: readonly string[];
   notes: Readonly<Record<string, Readonly<Record<string, string>>>>;
   note?: string;
+  edge?: readonly [string, string];
 }
 
 export interface Trace {
@@ -32,8 +31,10 @@ type Ref = string | null;
 
 export type TraceOp =
   | { t: "visit"; ref: string }
+  | { t: "unvisit"; ref: string }
   | { t: "value"; ref: string; label: string }
   | { t: "link"; ref: string; side: "<" | ">"; to: Ref }
+  | { t: "children"; ref: string; to: string[] }
   | { t: "alloc"; kind: NodeKind; ref: string; label: string }
   | { t: "pointer"; name: string | null; to: Ref }
   | { t: "front"; add: boolean; ref: string }
@@ -41,9 +42,12 @@ export type TraceOp =
   | { t: "del"; ref: string }
   | { t: "result"; ref: Ref }
   | { t: "note"; name: string; ref: string; value: string }
-  | { t: "clear" };
+  | { t: "clear" }
+  | { t: "arg"; kind: NodeKind; pane: string; name: string; labels: string[] | null };
 
 export type TraceStep = TraceOp[] | "~";
+
+const KIND_CODES: Record<string, NodeKind> = { t: "tree", l: "list", n: "nary" };
 
 function nodeRef(raw: string): string | undefined {
   const [, pane = "", index] = /^([b-z]?)(\d+)$/.exec(raw) ?? [];
@@ -75,8 +79,9 @@ function parseOp(raw: string): TraceOp | undefined {
   const rest = raw.slice(1);
   switch (raw.charAt(0)) {
     case "+": {
-      const [, kind, ref, label = ""] = /^([tl])(z\d+)=(.*)$/.exec(rest) ?? [];
-      return kind && ref ? { t: "alloc", kind: kind === "t" ? "tree" : "list", ref, label: label.slice(0, MAX_LABEL) } : undefined;
+      const [, kind = "", ref, label = ""] = /^([tln])(z\d+)=(.*)$/.exec(rest) ?? [];
+      const nodeKind = KIND_CODES[kind];
+      return nodeKind && ref ? { t: "alloc", kind: nodeKind, ref, label: label.slice(0, MAX_LABEL) } : undefined;
     }
     case "@": {
       const [, name = "", target = ""] = /^([A-Za-z_]\w*(?::[A-Za-z_]\w*)?)?=(.*)$/.exec(rest) ?? [];
@@ -87,6 +92,15 @@ function parseOp(raw: string): TraceOp | undefined {
       const [, sign, target = ""] = /^([+-])(.+)$/.exec(rest) ?? [];
       const ref = anyRef(target);
       return sign && ref ? { t: "front", add: sign === "+", ref } : undefined;
+    }
+    case "-": {
+      const ref = anyRef(rest);
+      return ref ? { t: "unvisit", ref } : undefined;
+    }
+    case ":": {
+      const [, kind = "", pane = "", name = "", labels] = /^([tln])([b-y]?)=(\w*)(?:=(.*))?$/.exec(rest) ?? [];
+      const nodeKind = KIND_CODES[kind];
+      return nodeKind ? { t: "arg", kind: nodeKind, pane: pane || "a", name, labels: labels === undefined ? null : labels.split("|") } : undefined;
     }
     case "!": {
       const ref = nodeRef(rest);
@@ -105,18 +119,19 @@ function parseOp(raw: string): TraceOp | undefined {
   const [, cell, written = ""] = /^([b-y]?\d+\.\d+)=(.*)$/.exec(raw) ?? [];
   const cellRef = cell === undefined ? undefined : anyRef(cell);
   if (cellRef) return { t: "value", ref: cellRef, label: written.slice(0, MAX_LABEL) };
-  const [, owner = "", op, value = ""] = /^([b-z]?\d+)([=<>])(.*)$/.exec(raw) ?? [];
+  const [, owner = "", op, value = ""] = /^([b-z]?\d+)([=<>*])(.*)$/.exec(raw) ?? [];
   const ref = nodeRef(owner);
   if (ref && op === "=") return { t: "value", ref, label: value.slice(0, MAX_LABEL) };
   if (ref && (op === "<" || op === ">")) {
     const to = value === "-" ? null : nodeRef(value);
     return to === undefined ? undefined : { t: "link", ref, side: op, to };
   }
+  if (ref && op === "*") return { t: "children", ref, to: value === "-" ? [] : value.split("|").flatMap((child) => nodeRef(child) ?? []) };
   const visit = anyRef(raw);
   return visit ? { t: "visit", ref: visit } : undefined;
 }
 
-const MANUAL = /^\s*#?graphy\s+(.*)$/i;
+const MANUAL = /^\s*#graphy\s+(.*)$/i;
 
 type Verb = "current" | "visit" | "walk" | "enqueue" | "dequeue" | "frontier" | "clear";
 
@@ -142,7 +157,7 @@ export function parseManualText(text: string): Array<{ verb: Verb; refs: string[
   for (const line of text.split(/\r?\n/)) {
     const match = MANUAL.exec(line);
     if (!match) continue;
-    const tokens = (match[1] ?? "").trim().split(/\s+/).filter(Boolean);
+    const tokens = (match[1] ?? "").replace(/\s*,\s*/g, ",").trim().split(/\s+/).filter(Boolean);
     let index = 0;
     while (index < tokens.length) {
       const verb = verbOf(tokens[index] ?? "");
@@ -150,7 +165,7 @@ export function parseManualText(text: string): Array<{ verb: Verb; refs: string[
       if (!verb) continue;
       const refs: string[] = [];
       while (index < tokens.length && !verbOf(tokens[index] ?? "")) {
-        if (refs.length < MAX_MANUAL_REFS) refs.push(tokens[index] ?? "");
+        refs.push(tokens[index] ?? "");
         index += 1;
       }
       out.push({ verb, refs });
@@ -159,23 +174,31 @@ export function parseManualText(text: string): Array<{ verb: Verb; refs: string[
   return out;
 }
 
-function resolveManual(raw: string, panes: readonly Pane[], topology: SceneTopology): string | undefined {
-  const [, row, col] = /^@?(\d+)\s*,\s*(\d+)$/.exec(raw) ?? [];
-  if (row !== undefined && col !== undefined) {
-    const grid = panes.find((pane) => pane.model.kind === "matrix");
-    return grid ? cellId(grid.id, Number(row), Number(col)) : undefined;
-  }
-  const [, legacy] = /^(?:n|@)(\d+)$/i.exec(raw) ?? [];
-  if (legacy !== undefined) return `a${legacy}`;
-  const graphs = panes.flatMap((pane) => (pane.model.kind === "graph" ? pane.model.nodes : []));
-  if (/^[a-y]\d+$/.test(raw) && (topology.nodes[raw] || graphs.some((node) => node.id === raw))) return raw;
-  return visibleIds(topology).find((id) => topology.nodes[id]?.label === raw)
-    ?? graphs.find((node) => node.label === raw)?.id;
+function manualResolver(panes: readonly Pane[], topology: SceneTopology): (raw: string) => string | undefined {
+  const grids = panes.filter((pane) => pane.model.kind === "matrix");
+  const labels = new Map<string, string>();
+  const ids = new Set<string>();
+  const add = (id: string, label: string): void => {
+    ids.add(id);
+    if (!labels.has(label)) labels.set(label, id);
+  };
+  for (const id of visibleIds(topology)) add(id, topology.nodes[id]?.label ?? "");
+  for (const pane of panes) if (pane.model.kind === "graph") for (const node of pane.model.nodes) add(node.id, node.label);
+  return (raw) => {
+    const [, pane, row, col] = /^@?([a-y]?)(\d+)[,.](\d+)$/.exec(raw) ?? [];
+    const grid = pane ? grids.find((entry) => entry.id === pane) : grids[0];
+    if (grid && row !== undefined && col !== undefined) return cellId(grid.id, Number(row), Number(col));
+    const labelled = labels.get(raw);
+    if (labelled !== undefined) return labelled;
+    const [, legacy] = /^(?:n|@)(\d+)$/i.exec(raw) ?? [];
+    if (legacy !== undefined) return `a${legacy}`;
+    return ids.has(raw) ? raw : undefined;
+  };
 }
 
 function manualSteps(text: string, panes: readonly Pane[], topology: SceneTopology): TraceStep[] {
   const steps: TraceStep[] = [];
-  const resolve = (raw: string): string | undefined => resolveManual(raw, panes, topology);
+  const resolve = manualResolver(panes, topology);
   for (const { verb, refs } of parseManualText(text)) {
     if (verb === "clear") {
       steps.push([{ t: "clear" }]);
@@ -204,8 +227,9 @@ function cellText(ref: string, panes: readonly Pane[]): string | undefined {
   return row?.[Number(c)]?.text;
 }
 
-function linkField(kind: NodeKind, side: "<" | ">"): keyof NodeLinks | undefined {
-  if (kind === "list") return side === ">" ? "next" : undefined;
+function linkField(kind: NodeKind, side: "<" | ">"): Exclude<keyof NodeLinks, "children"> | undefined {
+  if (kind === "nary") return undefined;
+  if (kind === "list") return side === ">" ? "next" : "random";
   return side === "<" ? "left" : "right";
 }
 
@@ -232,8 +256,13 @@ class Player {
   private dimmed: string[] = [];
   private notes: Record<string, Record<string, string>> = {};
   private note: string | undefined;
+  private mover: string | undefined;
+  private source: string | undefined;
   private readonly graphIds = new Map<string, string>();
   private readonly graphNodes = new Set<string>();
+  private readonly alias = new Map<string, { pane: string; offset: number }>();
+  private readonly bound = new Set<string>();
+  private declared = false;
   private work: WorkTopology | null = null;
   private owned = { labels: false, pointers: false, visited: false, notes: new Set<string>() };
   private layoutDirty = false;
@@ -272,6 +301,9 @@ class Player {
     };
     if (this.current !== undefined) frame.current = this.current;
     if (this.note !== undefined) frame.note = this.note;
+    const from = this.source === undefined ? undefined : this.pointers[this.source];
+    const to = this.mover === undefined ? undefined : this.pointers[this.mover];
+    if (from !== undefined && to !== undefined && from !== to) frame.edge = [from, to];
     return frame;
   }
 
@@ -292,7 +324,24 @@ class Player {
   }
 
   private resolve(ref: string): string | undefined {
-    return ref.startsWith("$") ? this.graphIds.get(ref.slice(1)) : ref;
+    if (ref.startsWith("$")) return this.graphIds.get(ref.slice(1));
+    const [, pane = "", index] = /^([a-y])(\d+)$/.exec(ref) ?? [];
+    const alias = this.alias.get(pane);
+    if (index === undefined) return ref;
+    if (!alias) return this.declared ? undefined : ref;
+    return `${alias.pane}${Number(index) + alias.offset}`;
+  }
+
+  private bind(op: Extract<TraceOp, { t: "arg" }>): void {
+    this.declared = true;
+    const free = this.panes.filter((pane) => kindOf(pane.model.kind) === op.kind && !this.bound.has(pane.id));
+    for (const pane of [...free.filter((pane) => pane.title === op.name), ...free]) {
+      const offset = op.labels ? offsetOf(op.labels, pane) : 0;
+      if (offset === undefined) continue;
+      this.bound.add(pane.id);
+      this.alias.set(op.pane, { pane: pane.id, offset });
+      return;
+    }
   }
 
   private setNote(name: string, ref: string, value: string): void {
@@ -328,6 +377,19 @@ class Player {
     if (this.topology.deleted.has(ref)) this.mutable().deleted.delete(ref);
   }
 
+  private reviveFrom(ref: string): Set<string> {
+    const seen = new Set<string>();
+    const stack = [ref];
+    for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
+      const node = this.topology.nodes[id];
+      if (!node || seen.has(id)) continue;
+      seen.add(id);
+      this.revive(id);
+      stack.push(...childrenOf(node.kind, this.topology.links[id]));
+    }
+    return seen;
+  }
+
   private setCurrent(ref: string | undefined): void {
     if (this.current === ref) return;
     this.current = ref;
@@ -342,6 +404,14 @@ class Player {
     }
     this.visited.push(ref);
     this.visitedSet.add(ref);
+    this.changed = true;
+  }
+
+  private removeVisit(ref: string): void {
+    if (!this.visitedSet.has(ref)) return;
+    this.visited = this.visited.filter((id) => id !== ref);
+    this.owned.visited = true;
+    this.visitedSet.delete(ref);
     this.changed = true;
   }
 
@@ -360,6 +430,8 @@ class Player {
     }
     if (to === null) delete this.pointers[name];
     else this.pointers[name] = to;
+    if (to !== null && this.mover !== name) [this.source, this.mover] = [name === this.source ? undefined : this.mover, name];
+    else if (to === null && this.mover === name) this.source = this.mover = undefined;
     this.changed = true;
   }
 
@@ -383,6 +455,9 @@ class Player {
         this.revive(op.ref);
         this.addVisit(op.ref);
         return;
+      case "unvisit":
+        this.removeVisit(op.ref);
+        return;
       case "value":
         if (!this.known(op.ref)) return;
         this.revive(op.ref);
@@ -390,6 +465,9 @@ class Player {
         return;
       case "link":
         this.link(op.ref, op.side, op.to);
+        return;
+      case "children":
+        this.setChildren(op.ref, op.to);
         return;
       case "alloc": {
         if (this.topology.nodes[op.ref]) return;
@@ -401,7 +479,10 @@ class Player {
       }
       case "pointer":
         if (op.to === null) {
-          if (op.name !== null) this.editPointers(op.name, null);
+          if (op.name === null) return;
+          const was = this.pointers[op.name];
+          this.editPointers(op.name, null);
+          if (was !== undefined && was === this.current && !Object.values(this.pointers).includes(was)) this.setCurrent(undefined);
           return;
         }
         if (!this.known(op.to)) return;
@@ -426,6 +507,9 @@ class Player {
       case "result":
         this.result(op.ref);
         return;
+      case "arg":
+        this.bind(op);
+        return;
       case "note":
         if (this.isNode(op.ref)) this.setNote(op.name, op.ref, op.value);
         return;
@@ -445,6 +529,7 @@ class Player {
   private resolved(op: TraceOp): TraceOp | undefined {
     switch (op.t) {
       case "visit":
+      case "unvisit":
       case "value":
       case "front":
       case "del":
@@ -459,6 +544,19 @@ class Player {
       }
       case "frontier":
         return { ...op, refs: op.refs.flatMap((ref) => this.resolve(ref) ?? []) };
+      case "link": {
+        const ref = this.resolve(op.ref);
+        const to = op.to === null ? null : this.resolve(op.to);
+        return ref === undefined || to === undefined ? undefined : { ...op, ref, to };
+      }
+      case "children": {
+        const ref = this.resolve(op.ref);
+        return ref === undefined ? undefined : { ...op, ref, to: op.to.flatMap((to) => this.resolve(to) ?? []) };
+      }
+      case "result": {
+        const ref = op.ref === null ? null : this.resolve(op.ref);
+        return ref === undefined ? undefined : { ...op, ref };
+      }
       default:
         return op;
     }
@@ -471,7 +569,7 @@ class Player {
     const field = linkField(node.kind, side);
     if (!field) return;
     this.revive(ref);
-    if (to !== null) this.revive(to);
+    if (to !== null) this.reviveFrom(to);
     const current = this.topology.links[ref]?.[field];
     if ((current ?? null) === to) return;
     const topology = this.mutable();
@@ -481,33 +579,43 @@ class Player {
     topology.links[ref] = entry;
   }
 
+  private setChildren(ref: string, to: readonly string[]): void {
+    if (this.topology.nodes[ref]?.kind !== "nary") return;
+    const children = to.filter((id) => this.topology.nodes[id]?.kind === "nary");
+    this.revive(ref);
+    for (const id of children) this.reviveFrom(id);
+    if (sameIds(children, this.topology.links[ref]?.children ?? [])) return;
+    const topology = this.mutable();
+    topology.links[ref] = { ...(topology.links[ref] ?? {}), children };
+  }
+
   private result(ref: Ref): void {
-    const topology = this.topology;
-    const visible = visibleIds(topology);
-    const reached = new Set<string>();
-    if (ref !== null && topology.nodes[ref] && !topology.deleted.has(ref)) {
-      const stack = [ref];
-      for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
-        if (reached.has(id) || topology.deleted.has(id)) continue;
-        const node = topology.nodes[id];
-        if (!node) continue;
-        reached.add(id);
-        stack.push(...childrenOf(node.kind, topology.links[id]));
-      }
+    let reached = new Set<string>();
+    if (ref !== null) {
+      if (!this.topology.nodes[ref]) return;
+      reached = this.reviveFrom(ref);
       this.setCurrent(ref);
     }
-    const dimmed = visible.filter((id) => !reached.has(id));
+    const dimmed = visibleIds(this.topology).filter((id) => !reached.has(id));
     if (sameIds(dimmed, this.dimmed)) return;
     this.dimmed = dimmed;
     this.changed = true;
   }
 }
 
-export function buildTrace(text: string, panes: readonly Pane[]): Trace {
-  if (!text || text.length > MAX_TRACE_TEXT) return EMPTY_TRACE;
+function offsetOf(labels: readonly string[], pane: Pane): number | undefined {
+  const nodes = pane.model.nodes.map((node) => node.label.slice(0, MAX_LABEL).replace(/[\t-\r ,|\u{E000}]/gu, "_"));
+  for (let start = 0; start + labels.length <= nodes.length; start += 1) {
+    if (labels.every((label, i) => nodes[start + i] === label)) return start;
+  }
+  return undefined;
+}
+
+export function buildTrace(wire: string, panes: readonly Pane[]): Trace {
+  if (!wire) return EMPTY_TRACE;
   const initial = initialTopology(panes);
-  const auto = traceLines(text)[0];
-  const steps = auto !== undefined ? parseAutoLine(auto) : manualSteps(text, panes, initial);
+  const auto = traceLines(wire)[0];
+  const steps = auto !== undefined ? parseAutoLine(auto) : manualSteps(wire, panes, initial);
   if (steps.length === 0) return EMPTY_TRACE;
 
   const player = new Player(panes, initial);

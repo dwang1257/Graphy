@@ -11,7 +11,11 @@ import {
   applyShellStyles,
   clampPanelBox,
   createStyleWriter,
+  anchoredBox,
+  anchorOf,
   resizeHitPosition,
+  roundBox,
+  shellClipPath,
 } from "./shellLayout.js";
 
 describe("clampPanelBox", () => {
@@ -38,16 +42,60 @@ describe("clampPanelBox", () => {
     expect(next.y).toBe(0);
     expect(next.y + TITLEBAR_PX).toBeLessThanOrEqual(300);
   });
+
+  it("positions a shrunk panel by its title bar so it can sit at the bottom edge", () => {
+    const viewport = { width: 1920, height: 1080 };
+    const box = { x: 100, y: 1040, width: 460, height: 520 };
+
+    expect(clampPanelBox(box, viewport, true)).toEqual(box);
+    expect(clampPanelBox({ ...box, y: 2000 }, viewport, true).y).toBe(1080 - TITLEBAR_PX);
+    expect(clampPanelBox(box, viewport).y).toBe(1080 - 520);
+  });
+});
+
+describe("anchoredBox", () => {
+  it("places the default panel at the bottom left, away from the editor and testcase panes", () => {
+    for (const viewport of [{ width: 1024, height: 768 }, { width: 1440, height: 900 }]) {
+      const box = clampPanelBox(anchoredBox({ left: 16, bottom: 56, width: 460, height: 520 }, viewport), viewport);
+      expect(box).toEqual({ x: 16, y: viewport.height - 520 - 56, width: 460, height: 520 });
+      expect(box.x + box.width).toBeLessThan(viewport.width / 2);
+    }
+  });
+
+  it("round-trips a box through its bottom-left anchor", () => {
+    const viewport = { width: 1200, height: 800 };
+    const box = { x: 40, y: 200, width: 460, height: 520 };
+    const anchor = anchorOf(box, viewport);
+    expect(anchor).toEqual({ left: 40, bottom: 80 });
+    expect(anchoredBox({ ...anchor, width: 460, height: 520 }, viewport)).toEqual(box);
+  });
+});
+
+describe("roundBox", () => {
+  it("snaps fractional geometry to whole pixels", () => {
+    expect(roundBox({ x: 10.4, y: 135.609, width: 460.5, height: 519.49 })).toEqual({ x: 10, y: 136, width: 461, height: 519 });
+  });
 });
 
 describe("resizeHitPosition", () => {
   it("overlaps the panel only in the corner gutter outside the titlebar and statusbar controls", () => {
     const box = { x: 100, y: 120, width: 460, height: 520 };
     for (const corner of RESIZE_CORNERS) {
-      const { left, top } = resizeHitPosition(box, corner);
+      const { left, top } = resizeHitPosition(box, corner, { width: 1200, height: 800 });
       const overlapX = Math.min(left + RESIZE_HIT_PX, box.x + box.width) - Math.max(left, box.x);
       const overlapY = Math.min(top + RESIZE_HIT_PX, box.y + box.height) - Math.max(top, box.y);
       expect([corner, overlapX, overlapY]).toEqual([corner, RESIZE_HIT_INSET_PX, RESIZE_HIT_INSET_PX]);
+    }
+  });
+
+  it("keeps every hit fully inside the viewport when the panel fills it", () => {
+    const viewport = { width: 1200, height: 800 };
+    for (const corner of RESIZE_CORNERS) {
+      const { left, top } = resizeHitPosition({ x: 0, y: 0, ...viewport }, corner, viewport);
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(left + RESIZE_HIT_PX).toBeLessThanOrEqual(viewport.width);
+      expect(top + RESIZE_HIT_PX).toBeLessThanOrEqual(viewport.height);
     }
   });
 });
@@ -68,6 +116,15 @@ describe("createStyleWriter", () => {
       ["left", "12px"],
     ]);
     expect(el.style.left).toBe("12px");
+  });
+});
+
+describe("shellClipPath", () => {
+  it("clips square corners and hides everything below the title bar only while shrinking", () => {
+    expect(shellClipPath(520, false)).toBe("inset(0px 0px 0px 0px)");
+    expect(shellClipPath(520, true)).toBe(`inset(0px 0px ${520 - TITLEBAR_PX}px 0px)`);
+    expect(shellClipPath(520, true, true)).toBe("inset(0px 0px 0px 0px)");
+    expect(shellClipPath(TITLEBAR_PX - 10, true)).toBe("inset(0px 0px 0px 0px)");
   });
 });
 

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
-const roots = ["src", "manifest.config.ts", "vite.config.ts"];
+const roots = ["src", "harness", "manifest.config.ts", "vite.config.ts"];
 const extensions = new Set([".mjs", ".ts", ".tsx"]);
 const rules = [
   [/[ \t]+$/, "trailing whitespace"],

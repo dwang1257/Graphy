@@ -131,7 +131,7 @@ function pick(bag: Bag, keys: Keys): Bag {
   return out;
 }
 
-export function installChromeShim(): void {
+export function installChromeShim(target: object = globalThis): void {
   const memory: Record<AreaName, Bag> = { sync: readPersisted("sync"), local: readPersisted("local") };
   const onChanged = createEvent<ChangeListener>();
   const onMessage = createEvent<(message: unknown, sender: unknown, sendResponse: (response?: unknown) => void) => unknown>();
@@ -198,16 +198,24 @@ export function installChromeShim(): void {
     onMessage,
   };
 
-  Object.defineProperty(globalThis, "chrome", {
-    configurable: true,
-    writable: true,
-    value: {
-      storage: {
-        sync: storageArea("sync"),
-        local: storageArea("local"),
-        onChanged,
-      },
-      runtime,
+  const api = {
+    storage: {
+      sync: storageArea("sync"),
+      local: storageArea("local"),
+      onChanged,
     },
-  });
+    runtime,
+  };
+
+  const descriptor = Object.getOwnPropertyDescriptor(target, "chrome");
+  if (!descriptor || descriptor.configurable) {
+    Object.defineProperty(target, "chrome", { configurable: true, writable: true, value: api });
+  } else if (!Reflect.set(target, "chrome", api)) {
+    Object.assign(descriptor.value, api);
+  }
+
+  const installed: unknown = Reflect.get(target, "chrome");
+  if (!isBag(installed) || installed.storage !== api.storage || installed.runtime !== api.runtime) {
+    throw new Error("[graphy harness] Could not install the chrome shim");
+  }
 }

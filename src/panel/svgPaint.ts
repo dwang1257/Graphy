@@ -1,5 +1,5 @@
 import { isPaintRole, roleOfPlaceholder, type PaintColors } from "../core/dot/paintRoles.js";
-import type { Palette } from "../settings/schema.js";
+import { THEME_COLORS, rootFillFor, type Palette, type Theme } from "../settings/schema.js";
 import { contrastInkFromCss } from "./imageInk.js";
 import { applyNodeBackgroundImage, clearNodeBackgroundImage } from "./nodeBackground.js";
 
@@ -22,29 +22,31 @@ function safeColor(value: string): string {
   return SAFE_COLOR.test(color) ? color : FALLBACK_COLOR;
 }
 
-export function paintColors(palette: Palette): PaintColors {
+export function paintColors(theme: Theme, palette: Palette): PaintColors {
+  const colors = THEME_COLORS[theme];
+  const rootFill = safeColor(rootFillFor(theme, palette.nodeFill));
   return {
     nodeFill: safeColor(palette.nodeFill),
-    nodeStroke: safeColor(palette.nodeStroke),
+    nodeStroke: colors.nodeStroke,
     nodeInk: contrastInkFromCss(palette.nodeFill),
-    rootFill: safeColor(palette.rootFill),
-    rootStroke: safeColor(palette.rootStroke),
-    rootInk: contrastInkFromCss(palette.rootFill),
-    terminal: safeColor(palette.terminalText),
+    rootFill,
+    rootStroke: colors.rootStroke,
+    rootInk: contrastInkFromCss(rootFill),
+    terminal: colors.terminalText,
     edge: safeColor(palette.edgeColor),
-    edgeText: safeColor(palette.edgeText),
-    cycle: safeColor(palette.cycleColor),
-    cellFill: safeColor(palette.cellFill),
-    cellEmptyFill: safeColor(palette.cellEmptyFill),
-    cellStroke: safeColor(palette.cellStroke),
-    cellText: safeColor(palette.cellText),
-    gutterText: safeColor(palette.gutterText),
+    edgeText: colors.edgeText,
+    cycle: colors.cycleColor,
+    cellFill: colors.cellFill,
+    cellEmptyFill: colors.cellEmptyFill,
+    cellStroke: colors.cellStroke,
+    cellText: colors.cellText,
+    gutterText: colors.gutterText,
   };
 }
 
-export function svgPaint(palette: Palette, nodeImageUrl: string | null, nodeInk: string | undefined): SvgPaint {
+export function svgPaint(theme: Theme, palette: Palette, nodeImageUrl: string | null, nodeInk: string | undefined): SvgPaint {
   return {
-    colors: paintColors(palette),
+    colors: paintColors(theme, palette),
     nodeImage: nodeImageUrl ? { url: nodeImageUrl, ink: nodeInk } : null,
   };
 }

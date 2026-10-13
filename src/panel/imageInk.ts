@@ -2,8 +2,8 @@ import { useEffect, useState } from "preact/hooks";
 
 import { objectUrlFor } from "./blobUrl.js";
 
-export const DARK_INK = "#1e1b4b";
-export const LIGHT_INK = "#f8fafc";
+export const DARK_INK = "#1e130e";
+export const LIGHT_INK = "#f5f1ec";
 export const NODE_OUTLINE = "#000000";
 export const IMAGE_TONE_ATTR = "data-graphy-image-tone";
 

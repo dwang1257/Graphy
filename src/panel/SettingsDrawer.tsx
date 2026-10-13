@@ -1,21 +1,27 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { CANVAS_PRESETS, EDGE_PRESETS, NODE_FILL_PRESETS, normalizeCssHex, type CanvasPreset } from "../settings/cssColor.js";
+import { clearImage, forgetImage, pickImage } from "../settings/library.js";
 import {
   DARK,
   LIGHT,
+  THEME_COLORS,
   THEME_MODES,
   type EdgeStyle,
+  type ImageSlot,
   type Layout,
   type NodeShape,
   type Palette,
   type Settings,
+  type Theme,
   type ThemeMode,
 } from "../settings/schema.js";
-import { CloseIcon, PlusIcon } from "./icons.js";
+import { objectUrlFor } from "./blobUrl.js";
+import { clamp01, hexToHsv, hsvToHex, type Hsv } from "./colorMath.js";
+import { CloseIcon, ImageIcon, PlusIcon, UploadIcon } from "./icons.js";
 import { memo } from "./memo.js";
 import { STYLE_DRAWER_ID } from "./styleOptions.js";
-import { UPLOAD_ERROR, readImageDataUrl, type ImageSlot } from "./imageUpload.js";
+import { ACCEPTED_IMAGE_TYPES, UPLOAD_ERROR, readImageDataUrl } from "./imageUpload.js";
 
 export type SettingsUpdate = Settings | ((prev: Settings) => Settings);
 
@@ -23,7 +29,7 @@ type ChangeSettings = (update: SettingsUpdate) => void;
 
 interface Props {
   settings: Settings;
-  activePalette: ThemeMode;
+  activePalette: Theme;
   onChange: ChangeSettings;
   onClose: () => void;
 }
@@ -37,9 +43,9 @@ export const DRAWER_EXIT_MS = 120;
 
 const UNDO_MS = 8000;
 
-const THEME_LABELS: Record<ThemeMode, string> = { light: "Light", dark: "Dark" };
+const THEME_LABELS: Record<ThemeMode, string> = { auto: "Auto", light: "Light", dark: "Dark" };
 
-const DEFAULT_PALETTES: Record<ThemeMode, Palette> = { light: LIGHT, dark: DARK };
+const DEFAULT_PALETTES: Record<Theme, Palette> = { light: LIGHT, dark: DARK };
 
 const THEME_ITEMS: ReadonlyArray<SegmentItem<ThemeMode>> = THEME_MODES.map((value) => ({
   value,
@@ -64,13 +70,45 @@ const LINE_DASH: Record<EdgeStyle, string | undefined> = {
   dotted: "1 4",
 };
 
+type FillKind = "image" | "color";
+
+const FILL_ITEMS: ReadonlyArray<SegmentItem<FillKind>> = [
+  { value: "image", label: "Image" },
+  { value: "color", label: "Color" },
+];
+
+type UploadState = { status: "idle" } | { status: "loading" } | { status: "error"; message: string };
+
+type Uploads = Record<ImageSlot, UploadState>;
+
+type ReadImage = (slot: ImageSlot, file: File | undefined) => void;
+
+const IDLE: UploadState = { status: "idle" };
+
+const IDLE_UPLOADS: Uploads = { backgroundImage: IDLE, nodeBackgroundImage: IDLE };
+
+const SLOT_NOUNS: Record<ImageSlot, string> = { backgroundImage: "background", nodeBackgroundImage: "node" };
+
+const DROP_HINTS: Record<ImageSlot, string> = {
+  backgroundImage: "Drop to set the background image",
+  nodeBackgroundImage: "Drop to fill nodes with this image",
+};
+
+type DropImage = (slot: ImageSlot, file: File | undefined) => void;
+
+interface DropZone {
+  slot: ImageSlot;
+  busy: boolean;
+  onDrop: DropImage;
+}
+
 const PALETTE_KEYS = Object.keys(LIGHT) as Array<keyof Palette>;
 
 function setLayout<K extends keyof Layout>(key: K, value: Layout[K]): (prev: Settings) => Settings {
   return (prev) => (prev.layout[key] === value ? prev : { ...prev, layout: { ...prev.layout, [key]: value } });
 }
 
-function setPalette<K extends keyof Palette>(mode: ThemeMode, key: K, value: Palette[K]): (prev: Settings) => Settings {
+function setPalette<K extends keyof Palette>(mode: Theme, key: K, value: Palette[K]): (prev: Settings) => Settings {
   return (prev) => (prev[mode][key] === value ? prev : { ...prev, [mode]: { ...prev[mode], [key]: value } });
 }
 
@@ -82,6 +120,14 @@ function isHexDraft(value: string): boolean {
   return /^#?[0-9a-f]{0,6}$/i.test(value.trim());
 }
 
+function carriesFiles(event: DragEvent): boolean {
+  return event.dataTransfer?.types.includes("Files") ?? false;
+}
+
+function capitalize(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
 function SettingsDrawerView({ settings, activePalette, onChange, onClose }: Props): JSX.Element {
   const rootRef = useRef<HTMLElement>(null);
   const onCloseRef = useRef(onClose);
@@ -90,6 +136,11 @@ function SettingsDrawerView({ settings, activePalette, onChange, onClose }: Prop
   const restoreFocusRef = useRef(true);
   const exitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [closing, setClosing] = useState(false);
+  const [resets, setResets] = useState(0);
+  const [uploads, setUploads] = useState<Uploads>(IDLE_UPLOADS);
+  const [dragging, setDragging] = useState(false);
+  const uploadsRef = useRef(uploads);
+  uploadsRef.current = uploads;
 
   const dismiss = useCallback((restoreFocus: boolean) => {
     if (closingRef.current) return;
@@ -119,7 +170,7 @@ function SettingsDrawerView({ settings, activePalette, onChange, onClose }: Prop
       const root = rootRef.current;
       const target = event.target;
       if (!root || !(target instanceof Node) || root.contains(target)) return;
-      if (target instanceof Element && target.closest(".titlebar")) return;
+      if (target instanceof Element && target.closest(".titlebar") && !target.closest(".suggest, .review")) return;
       dismiss(root.contains(document.activeElement));
     };
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -144,6 +195,31 @@ function SettingsDrawerView({ settings, activePalette, onChange, onClose }: Prop
     };
   }, [dismiss]);
 
+  const readImage = useCallback<ReadImage>((slot, file) => {
+    if (!file || uploadsRef.current[slot].status === "loading") return;
+    const setUpload = (state: UploadState): void => setUploads((prev) => ({ ...prev, [slot]: state }));
+    setUpload({ status: "loading" });
+    readImageDataUrl(file, slot).then(
+      (url) => {
+        setUpload(IDLE);
+        onChange((prev) => pickImage(prev, activePalette, slot, url));
+      },
+      (cause: unknown) => setUpload({ status: "error", message: cause instanceof Error ? cause.message : UPLOAD_ERROR }),
+    );
+  }, [activePalette, onChange]);
+
+  const dropImage = useCallback<DropImage>((slot, file) => {
+    setDragging(false);
+    readImage(slot, file);
+  }, [readImage]);
+
+  const onDragOver = (event: DragEvent): void => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+    setDragging(true);
+  };
+
   const layout = settings.layout;
   const palette = settings[activePalette];
 
@@ -154,6 +230,18 @@ function SettingsDrawerView({ settings, activePalette, onChange, onClose }: Prop
       class={closing ? "style-drawer is-closing" : "style-drawer"}
       role="dialog"
       aria-labelledby="graphy-style-title"
+      onDragEnter={onDragOver}
+      onDragOver={onDragOver}
+      onDragLeave={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        setDragging(false);
+      }}
+      onDrop={(event) => {
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        setDragging(false);
+      }}
     >
       <header class="style-drawer-header">
         <h2 id="graphy-style-title">Style</h2>
@@ -163,12 +251,28 @@ function SettingsDrawerView({ settings, activePalette, onChange, onClose }: Prop
         </button>
       </header>
 
-      <div class="style-drawer-body" style={specimenPaint(palette)}>
+      <div class="style-drawer-body" key={`${activePalette}:${resets}`} style={specimenPaint(activePalette, palette)}>
+        <BackgroundSection
+          mode={activePalette}
+          color={palette.background}
+          image={palette.backgroundImage}
+          library={settings.library.backgroundImage}
+          upload={uploads.backgroundImage}
+          dragging={dragging}
+          onRead={readImage}
+          onDrop={dropImage}
+          onChange={onChange}
+        />
         <NodesSection
           mode={activePalette}
           shape={layout.nodeShape}
           fill={palette.nodeFill}
           image={palette.nodeBackgroundImage}
+          library={settings.library.nodeBackgroundImage}
+          upload={uploads.nodeBackgroundImage}
+          dragging={dragging}
+          onRead={readImage}
+          onDrop={dropImage}
           onChange={onChange}
         />
         <EdgesSection
@@ -179,12 +283,6 @@ function SettingsDrawerView({ settings, activePalette, onChange, onClose }: Prop
           arrowheads={layout.showArrowheads}
           onChange={onChange}
         />
-        <CanvasSection
-          mode={activePalette}
-          color={palette.background}
-          image={palette.backgroundImage}
-          onChange={onChange}
-        />
         <DisplaySection
           nullChildren={layout.showNullChildren}
           matrixIndices={layout.showMatrixIndices}
@@ -193,18 +291,19 @@ function SettingsDrawerView({ settings, activePalette, onChange, onClose }: Prop
         />
       </div>
 
-      <DrawerFooter mode={activePalette} palette={palette} onChange={onChange} />
+      <DrawerFooter mode={activePalette} palette={palette} onChange={onChange} onReset={() => setResets((n) => n + 1)} />
     </aside>
   );
 }
 
 export const SettingsDrawer = memo(SettingsDrawerView);
 
-function Group(props: { title: string; children: ComponentChildren }): JSX.Element {
+function Group(props: { title: string; drop?: DropZone | null; children: ComponentChildren }): JSX.Element {
   return (
     <section class="style-group" aria-label={props.title}>
       <h3 class="style-group-title">{props.title}</h3>
       {props.children}
+      {props.drop ? <DropTarget title={props.title} {...props.drop} /> : null}
     </section>
   );
 }
@@ -222,11 +321,11 @@ function Row(props: { label: string; htmlFor?: string; children: ComponentChildr
   );
 }
 
-function specimenPaint(palette: Palette): JSX.CSSProperties {
+function specimenPaint(theme: Theme, palette: Palette): JSX.CSSProperties {
   return {
     "--specimen-canvas": palette.background,
     "--specimen-fill": palette.nodeFill,
-    "--specimen-stroke": palette.nodeStroke,
+    "--specimen-stroke": THEME_COLORS[theme].nodeStroke,
     "--specimen-edge": palette.edgeColor,
   } as JSX.CSSProperties;
 }
@@ -245,16 +344,24 @@ const ThemeToggle = memo(function ThemeToggle(props: { mode: ThemeMode; onChange
 });
 
 const NodesSection = memo(function NodesSection(props: {
-  mode: ThemeMode;
+  mode: Theme;
   shape: NodeShape;
   fill: string;
   image: string | null;
+  library: readonly string[];
+  upload: UploadState;
+  dragging: boolean;
+  onRead: ReadImage;
+  onDrop: DropImage;
   onChange: ChangeSettings;
 }): JSX.Element {
   const { mode, onChange } = props;
   const pickFill = useCallback((hex: string) => onChange(setPalette(mode, "nodeFill", hex)), [mode, onChange]);
+  const drop = props.dragging
+    ? { slot: "nodeBackgroundImage" as const, busy: props.upload.status === "loading", onDrop: props.onDrop }
+    : null;
   return (
-    <Group title="Nodes">
+    <Group title="Nodes" drop={drop}>
       <Specimens
         label="Node shape"
         items={SHAPE_ITEMS}
@@ -262,27 +369,32 @@ const NodesSection = memo(function NodesSection(props: {
         draw={(shape) => <ShapeGlyph shape={shape} x={20} y={14} r={9} />}
         onSelect={(shape) => onChange(setLayout("nodeShape", shape))}
       />
-      <ColorRows
-        id="graphy-style-node-fill"
-        label="Fill"
-        value={props.fill}
-        fallback={DEFAULT_PALETTES[mode].nodeFill}
-        presets={NODE_FILL_PRESETS}
-        onPick={pickFill}
-      />
-      <ImageRow
+      <FillPicker
         id="graphy-style-node-image"
-        subject="node"
+        mode={mode}
         slot="nodeBackgroundImage"
         image={props.image}
-        onPick={(image) => onChange(setPalette(mode, "nodeBackgroundImage", image))}
-      />
+        library={props.library}
+        shape={props.shape}
+        upload={props.upload}
+        onRead={props.onRead}
+        onChange={onChange}
+      >
+        <ColorPicker
+          id="graphy-style-node-fill"
+          name="Node color"
+          value={props.fill}
+          fallback={DEFAULT_PALETTES[mode].nodeFill}
+          presets={NODE_FILL_PRESETS}
+          onPick={pickFill}
+        />
+      </FillPicker>
     </Group>
   );
 });
 
 const EdgesSection = memo(function EdgesSection(props: {
-  mode: ThemeMode;
+  mode: Theme;
   shape: NodeShape;
   edgeStyle: EdgeStyle;
   color: string;
@@ -300,9 +412,10 @@ const EdgesSection = memo(function EdgesSection(props: {
         draw={(edgeStyle) => <LineGlyph shape={props.shape} edgeStyle={edgeStyle} arrowhead={props.arrowheads} />}
         onSelect={(edgeStyle) => onChange(setLayout("edgeStyle", edgeStyle))}
       />
-      <ColorRows
+      <ColorPicker
         id="graphy-style-edge-color"
-        label="Color"
+        heading="Color"
+        name="Edge color"
         value={props.color}
         fallback={DEFAULT_PALETTES[mode].edgeColor}
         presets={EDGE_PRESETS}
@@ -318,31 +431,43 @@ const EdgesSection = memo(function EdgesSection(props: {
   );
 });
 
-const CanvasSection = memo(function CanvasSection(props: {
-  mode: ThemeMode;
+const BackgroundSection = memo(function BackgroundSection(props: {
+  mode: Theme;
   color: string;
   image: string | null;
+  library: readonly string[];
+  upload: UploadState;
+  dragging: boolean;
+  onRead: ReadImage;
+  onDrop: DropImage;
   onChange: ChangeSettings;
 }): JSX.Element {
   const { mode, onChange } = props;
   const pickColor = useCallback((hex: string) => onChange(setPalette(mode, "background", hex)), [mode, onChange]);
+  const drop = props.dragging
+    ? { slot: "backgroundImage" as const, busy: props.upload.status === "loading", onDrop: props.onDrop }
+    : null;
   return (
-    <Group title="Canvas">
-      <ColorRows
-        id="graphy-style-canvas-color"
-        label="Color"
-        value={props.color}
-        fallback={DEFAULT_PALETTES[mode].background}
-        presets={CANVAS_PRESETS}
-        onPick={pickColor}
-      />
-      <ImageRow
-        id="graphy-style-canvas-image"
-        subject="canvas"
+    <Group title="Background" drop={drop}>
+      <FillPicker
+        id="graphy-style-background-image"
+        mode={mode}
         slot="backgroundImage"
         image={props.image}
-        onPick={(image) => onChange(setPalette(mode, "backgroundImage", image))}
-      />
+        library={props.library}
+        upload={props.upload}
+        onRead={props.onRead}
+        onChange={onChange}
+      >
+        <ColorPicker
+          id="graphy-style-background-color"
+          name="Background color"
+          value={props.color}
+          fallback={DEFAULT_PALETTES[mode].background}
+          presets={CANVAS_PRESETS}
+          onPick={pickColor}
+        />
+      </FillPicker>
     </Group>
   );
 });
@@ -379,12 +504,13 @@ const DisplaySection = memo(function DisplaySection(props: {
 });
 
 const DrawerFooter = memo(function DrawerFooter(props: {
-  mode: ThemeMode;
+  mode: Theme;
   palette: Palette;
   onChange: ChangeSettings;
+  onReset: () => void;
 }): JSX.Element {
-  const { mode, palette, onChange } = props;
-  const [undo, setUndo] = useState<{ mode: ThemeMode; palette: Palette } | null>(null);
+  const { mode, palette, onChange, onReset } = props;
+  const [undo, setUndo] = useState<{ mode: Theme; palette: Palette } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const defaults = DEFAULT_PALETTES[mode];
   const atDefaults = samePalette(palette, defaults);
@@ -398,12 +524,14 @@ const DrawerFooter = memo(function DrawerFooter(props: {
     if (pending) {
       setUndo(null);
       onChange((prev) => ({ ...prev, [pending.mode]: pending.palette }));
+      onReset();
       return;
     }
     if (atDefaults) return;
     setUndo({ mode, palette });
     undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
     onChange((prev) => ({ ...prev, [mode]: defaults }));
+    onReset();
   };
 
   return (
@@ -521,44 +649,140 @@ function SwitchRow(props: { id: string; label: string; checked: boolean; onToggl
   );
 }
 
-function ColorRows(props: {
+function ColorPicker(props: {
   id: string;
-  label: string;
+  name: string;
+  heading?: string;
   value: string;
   fallback: string;
   presets: readonly CanvasPreset[];
   onPick: (hex: string) => void;
 }): JSX.Element {
   const hex = normalizeCssHex(props.value) ?? props.fallback;
+  const custom = !props.presets.some((preset) => preset.hex === hex);
+  const [open, setOpen] = useState(false);
+  const panelId = `${props.id}-custom`;
   return (
-    <>
-      <Row label={props.label} htmlFor={props.id}>
-        <HexColorField id={props.id} label={props.label} hex={hex} onPick={props.onPick} />
-      </Row>
-      <div class="style-row style-row-follow">
-        <div class="swatches" role="group" aria-label={`${props.label} presets`}>
-          {props.presets.map((preset) => (
-            <button
-              key={preset.hex}
-              type="button"
-              class="swatch"
-              style={{ "--swatch": preset.hex } as JSX.CSSProperties}
-              aria-label={preset.label}
-              aria-pressed={hex === preset.hex}
-              title={preset.label}
-              onClick={() => props.onPick(preset.hex)}
-            />
-          ))}
-        </div>
+    <div class="color-picker">
+      {props.heading ? <span class="style-row-label">{props.heading}</span> : null}
+      <div class="color-chips" role="group" aria-label={`${props.name} presets`}>
+        {props.presets.map((preset) => (
+          <button
+            key={preset.hex}
+            type="button"
+            class="color-chip"
+            style={{ "--swatch": preset.hex } as JSX.CSSProperties}
+            aria-label={preset.label}
+            aria-pressed={hex === preset.hex}
+            title={preset.label}
+            onClick={() => props.onPick(preset.hex)}
+          />
+        ))}
+        <button
+          type="button"
+          class="color-chip color-chip-custom"
+          style={{ "--swatch": hex } as JSX.CSSProperties}
+          data-active={custom ? "" : undefined}
+          aria-label={custom ? `Custom color ${hex}` : "Custom color"}
+          aria-expanded={open}
+          aria-controls={panelId}
+          title="Pick any color"
+          onClick={() => setOpen((value) => !value)}
+        >
+          {custom ? null : <PlusIcon />}
+        </button>
       </div>
-    </>
+      {open ? <CustomColor id={props.id} panelId={panelId} name={props.name} hex={hex} onPick={props.onPick} /> : null}
+    </div>
+  );
+}
+
+const AREA_STEP = 0.01;
+const AREA_LEAP = 0.1;
+
+function CustomColor(props: { id: string; panelId: string; name: string; hex: string; onPick: (hex: string) => void }): JSX.Element {
+  const { hex, onPick, name } = props;
+  const [state, setState] = useState<{ base: string; hsv: Hsv }>(() => ({ base: hex, hsv: hexToHsv(hex) }));
+  const hsv = state.base === hex ? state.hsv : hexToHsv(hex, state.hsv.h);
+  const area = useRef<HTMLDivElement>(null);
+
+  const apply = (next: Hsv): void => {
+    const out = hsvToHex(next);
+    setState({ base: out, hsv: next });
+    if (out !== hex) onPick(out);
+  };
+
+  const fromPointer = (event: PointerEvent): void => {
+    const box = area.current?.getBoundingClientRect();
+    if (!box || box.width === 0 || box.height === 0) return;
+    apply({ h: hsv.h, s: clamp01((event.clientX - box.left) / box.width), v: 1 - clamp01((event.clientY - box.top) / box.height) });
+  };
+
+  const saturation = Math.round(hsv.s * 100);
+  const brightness = Math.round(hsv.v * 100);
+
+  return (
+    <div class="color-custom" id={props.panelId}>
+      <div
+        ref={area}
+        class="color-area"
+        style={{ "--hue": `hsl(${Math.round(hsv.h)} 100% 50%)` } as JSX.CSSProperties}
+        role="slider"
+        tabIndex={0}
+        aria-label={`${name} saturation and brightness`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={saturation}
+        aria-valuetext={`Saturation ${saturation}%, brightness ${brightness}%`}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.currentTarget.focus();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          fromPointer(event);
+        }}
+        onPointerMove={(event) => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) fromPointer(event);
+        }}
+        onKeyDown={(event) => {
+          const step = event.shiftKey ? AREA_LEAP : AREA_STEP;
+          const moves: Record<string, Partial<Hsv>> = {
+            ArrowLeft: { s: clamp01(hsv.s - step) },
+            ArrowRight: { s: clamp01(hsv.s + step) },
+            ArrowUp: { v: clamp01(hsv.v + step) },
+            ArrowDown: { v: clamp01(hsv.v - step) },
+          };
+          const move = moves[event.key];
+          if (!move) return;
+          event.preventDefault();
+          apply({ ...hsv, ...move });
+        }}
+      >
+        <span
+          class="color-area-thumb"
+          style={{ left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%`, "--swatch": hex } as JSX.CSSProperties}
+        />
+      </div>
+      <input
+        type="range"
+        class="color-hue"
+        min={0}
+        max={359}
+        step={1}
+        value={Math.round(hsv.h)}
+        aria-label={`${name} hue`}
+        onInput={(event) => apply({ ...hsv, h: Number(event.currentTarget.value) })}
+      />
+      <HexColorField id={props.id} label={name} hex={hex} onPick={onPick} />
+    </div>
   );
 }
 
 function HexColorField(props: { id: string; label: string; hex: string; onPick: (hex: string) => void }): JSX.Element {
   const { hex, onPick } = props;
-  const [draft, setDraft] = useState<string | null>(null);
-  const invalid = draft !== null && !isHexDraft(draft);
+  const [state, setState] = useState<{ text: string; base: string; rejected: boolean } | null>(null);
+  const draft = state?.base === hex ? state : null;
+  const invalid = draft !== null && (draft.rejected || !isHexDraft(draft.text));
 
   const pick = (raw: string): void => {
     const next = normalizeCssHex(raw);
@@ -567,35 +791,31 @@ function HexColorField(props: { id: string; label: string; hex: string; onPick: 
 
   const commit = (): void => {
     if (draft === null) return;
-    pick(draft);
-    setDraft(null);
+    if (draft.text.trim() !== "" && normalizeCssHex(draft.text) === null) {
+      setState({ ...draft, rejected: true });
+      return;
+    }
+    pick(draft.text);
+    setState(null);
   };
 
   return (
     <div class="color-field">
-      <label class="color-swatch" style={{ "--swatch": hex } as JSX.CSSProperties} title="Open color picker">
-        <input
-          type="color"
-          class="color-swatch-native"
-          value={hex}
-          aria-label={`${props.label} picker`}
-          onInput={(event) => pick(event.currentTarget.value)}
-        />
-      </label>
+      <span class="color-swatch" style={{ "--swatch": hex } as JSX.CSSProperties} aria-hidden="true" />
       <input
         id={props.id}
         type="text"
         class="color-hex"
-        value={draft ?? hex}
+        aria-label={`${props.label} hex`}
+        value={draft?.text ?? hex}
         spellcheck={false}
         autocomplete="off"
         autocapitalize="off"
-        maxlength={7}
         aria-invalid={invalid}
-        title={invalid ? "Use a hex color like #7031a6" : undefined}
+        title={invalid ? "Use a hex color like #7031a6 or #abc" : undefined}
         onInput={(event) => {
           const raw = event.currentTarget.value;
-          setDraft(raw);
+          setState({ text: raw, base: hex, rejected: false });
           if (/^#?[0-9a-f]{6}$/i.test(raw.trim())) pick(raw);
         }}
         onBlur={commit}
@@ -605,7 +825,7 @@ function HexColorField(props: { id: string; label: string; hex: string; onPick: 
             commit();
           } else if (event.key === "Escape" && draft !== null) {
             event.preventDefault();
-            setDraft(null);
+            setState(null);
           }
         }}
       />
@@ -614,79 +834,180 @@ function HexColorField(props: { id: string; label: string; hex: string; onPick: 
   );
 }
 
-type UploadState = { status: "idle" } | { status: "loading" } | { status: "error"; message: string };
-
-function ImageRow(props: {
+function FillPicker(props: {
   id: string;
-  subject: string;
+  mode: Theme;
   slot: ImageSlot;
   image: string | null;
-  onPick: (image: string | null) => void;
+  library: readonly string[];
+  shape?: NodeShape;
+  upload: UploadState;
+  onRead: ReadImage;
+  onChange: ChangeSettings;
+  children: ComponentChildren;
 }): JSX.Element {
-  const [upload, setUpload] = useState<UploadState>({ status: "idle" });
-  const loading = upload.status === "loading";
-  const errorId = `${props.id}-error`;
-  let fileLabel = props.image ? "Replace" : "Add image";
-  if (loading) fileLabel = "Reading…";
+  const { mode, slot, image, library, onChange } = props;
+  const [kind, setKind] = useState<FillKind>(image || library.length === 0 ? "image" : "color");
+  const shown: FillKind = image ? "image" : kind;
+  const noun = SLOT_NOUNS[slot];
 
-  const onFile = async (input: HTMLInputElement): Promise<void> => {
-    const file = input.files?.[0];
-    input.value = "";
-    if (!file) return;
-    setUpload({ status: "loading" });
-    try {
-      props.onPick(await readImageDataUrl(file, props.slot));
-      setUpload({ status: "idle" });
-    } catch (cause) {
-      setUpload({
-        status: "error",
-        message: cause instanceof Error ? cause.message : UPLOAD_ERROR,
-      });
+  useEffect(() => {
+    if (image) setKind("image");
+  }, [image]);
+
+  const choose = (next: FillKind): void => {
+    setKind(next);
+    if (next === "color") {
+      if (image) onChange((prev) => clearImage(prev, mode, slot));
+      return;
     }
+    const recent = library[0];
+    if (!image && recent) onChange((prev) => pickImage(prev, mode, slot, recent));
   };
 
   return (
+    <div class="fill-picker">
+      <Segmented label={`${capitalize(noun)} fill`} items={FILL_ITEMS} value={shown} onSelect={choose} />
+      {shown === "image" ? (
+        <ImageTiles
+          id={props.id}
+          slot={slot}
+          image={image}
+          library={library}
+          shape={props.shape}
+          upload={props.upload}
+          onRead={props.onRead}
+          onPick={(url) => onChange((prev) => pickImage(prev, mode, slot, url))}
+          onForget={(url) => onChange((prev) => forgetImage(prev, slot, url))}
+        />
+      ) : (
+        props.children
+      )}
+    </div>
+  );
+}
+
+function ImageTiles(props: {
+  id: string;
+  slot: ImageSlot;
+  image: string | null;
+  library: readonly string[];
+  shape?: NodeShape;
+  upload: UploadState;
+  onRead: ReadImage;
+  onPick: (url: string) => void;
+  onForget: (url: string) => void;
+}): JSX.Element {
+  const { id, slot, upload } = props;
+  const noun = SLOT_NOUNS[slot];
+  const loading = upload.status === "loading";
+  const failed = upload.status === "error";
+  const errorId = `${id}-error`;
+  const input = (
+    <input
+      id={id}
+      type="file"
+      class="file-input"
+      accept={ACCEPTED_IMAGE_TYPES.join(",")}
+      disabled={loading}
+      aria-label={`Choose ${noun} image`}
+      aria-invalid={failed}
+      aria-describedby={failed ? errorId : undefined}
+      onChange={(event) => {
+        const field = event.currentTarget;
+        const file = field.files?.[0];
+        field.value = "";
+        props.onRead(slot, file);
+      }}
+    />
+  );
+
+  return (
     <>
-      <Row label="Image" htmlFor={props.id}>
-        <div class="image-field">
-          {props.image ? <img class="image-thumb" src={props.image} alt="" width={20} height={20} /> : null}
-          <label
-            class={props.image ? "text-btn file-btn" : "file-btn file-drop"}
-            data-state={upload.status}
-            aria-busy={loading}
-          >
-            {props.image ? null : <PlusIcon />}
-            {fileLabel}
-            <input
-              id={props.id}
-              type="file"
-              accept="image/*"
-              class="file-input"
-              disabled={loading}
-              aria-invalid={upload.status === "error"}
-              aria-describedby={upload.status === "error" ? errorId : undefined}
-              onChange={(event) => void onFile(event.currentTarget)}
-            />
+      {props.library.length === 0 ? (
+        <label class="image-drop" aria-busy={loading}>
+          {loading ? <span class="spinner" aria-hidden="true" /> : <UploadIcon />}
+          <span class="image-drop-text">
+            <span class="image-drop-title">{loading ? "Reading image…" : "Drop an image here"}</span>
+            <span class="image-drop-hint">or click to choose a file</span>
+          </span>
+          {input}
+        </label>
+      ) : (
+        <div class="image-tiles" role="group" aria-label={`Recent ${noun} images`} data-subject={noun} data-shape={props.shape}>
+          {props.library.map((url, index) => {
+            const name = `${capitalize(noun)} image ${index + 1}`;
+            return (
+              <div class="image-tile" key={url}>
+                <button
+                  type="button"
+                  class="image-tile-pick"
+                  aria-pressed={url === props.image}
+                  aria-label={name}
+                  onClick={() => props.onPick(url)}
+                >
+                  <span class="image-tile-canvas">
+                    <img class="image-tile-img" src={objectUrlFor(url)} alt="" draggable={false} />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="image-tile-remove"
+                  aria-label={`Remove ${noun} image ${index + 1}`}
+                  title="Remove image"
+                  onClick={() => props.onForget(url)}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
+            );
+          })}
+          <label class="image-tile-add" title="Choose or drop an image" aria-busy={loading}>
+            <span class="image-tile-canvas">{loading ? <span class="spinner" aria-hidden="true" /> : <PlusIcon />}</span>
+            {input}
           </label>
-          {props.image && !loading ? (
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label={`Remove ${props.subject} image`}
-              title="Remove image"
-              onClick={() => {
-                setUpload({ status: "idle" });
-                props.onPick(null);
-              }}
-            >
-              <CloseIcon />
-            </button>
-          ) : null}
         </div>
-      </Row>
-      {upload.status === "error" ? (
+      )}
+      <span class="sr-only" role="status">{loading ? `Reading ${noun} image…` : ""}</span>
+      {failed ? (
         <p id={errorId} class="field-error" role="alert">{upload.message}</p>
       ) : null}
     </>
+  );
+}
+
+function DropTarget(props: DropZone & { title: string }): JSX.Element {
+  const { slot, busy } = props;
+  const [over, setOver] = useState(false);
+  const accept = (event: DragEvent): void => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = busy ? "none" : "copy";
+    setOver(true);
+  };
+  return (
+    <div
+      class="drop-target"
+      data-over={over ? "" : undefined}
+      data-busy={busy ? "" : undefined}
+      onDragEnter={accept}
+      onDragOver={accept}
+      onDragLeave={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        setOver(false);
+      }}
+      onDrop={(event) => {
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        props.onDrop(slot, busy ? undefined : event.dataTransfer?.files[0]);
+      }}
+    >
+      <ImageIcon />
+      <span class="drop-target-title">{props.title}</span>
+      <span class="drop-target-hint">{busy ? "Still reading the last image…" : DROP_HINTS[slot]}</span>
+    </div>
   );
 }

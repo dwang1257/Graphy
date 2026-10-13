@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { LightbulbIcon } from "./icons.js";
 import { memo } from "./memo.js";
+import { useDismiss } from "./useDismiss.js";
 import {
   SUGGESTION_KINDS,
   SUGGESTION_MAX_LENGTH,
@@ -11,6 +12,8 @@ import {
 } from "./suggestion.js";
 
 const POPOVER_ID = "graphy-suggest-popover";
+const COUNT_ID = "graphy-suggest-count";
+const COUNT_FROM = SUGGESTION_MAX_LENGTH - 400;
 
 type Status = "idle" | "sending" | "sent" | "failed";
 
@@ -34,23 +37,7 @@ function SuggestionBoxView({ shrunk, slug }: { shrunk: boolean; slug: string }):
     if (refocus) trigger.current?.focus();
   };
 
-  useEffect(() => {
-    if (!asking) return;
-    const doc = root.current?.ownerDocument;
-    if (!doc) return;
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") close(true);
-    };
-    const onPointer = (event: PointerEvent): void => {
-      if (!root.current?.contains(event.target as Node)) close(false);
-    };
-    doc.addEventListener("keydown", onKey);
-    doc.addEventListener("pointerdown", onPointer);
-    return () => {
-      doc.removeEventListener("keydown", onKey);
-      doc.removeEventListener("pointerdown", onPointer);
-    };
-  }, [asking]);
+  useDismiss(root, asking, close);
 
   useEffect(() => {
     if (!open) return;
@@ -59,6 +46,7 @@ function SuggestionBoxView({ shrunk, slug }: { shrunk: boolean; slug: string }):
   }, [open, sent]);
 
   const canSend = text.trim().length > 0 && !sending;
+  const counted = text.length >= COUNT_FROM;
 
   const send = async (): Promise<void> => {
     if (!canSend) return;
@@ -129,6 +117,7 @@ function SuggestionBoxView({ shrunk, slug }: { shrunk: boolean; slug: string }):
                 maxLength={SUGGESTION_MAX_LENGTH}
                 placeholder="Share an idea or report a problem"
                 aria-label="Suggestion"
+                aria-describedby={counted ? COUNT_ID : undefined}
                 value={text}
                 readOnly={sending}
                 onInput={(event) => setText(event.currentTarget.value)}
@@ -144,6 +133,16 @@ function SuggestionBoxView({ shrunk, slug }: { shrunk: boolean; slug: string }):
                 </p>
               )}
               <div class="suggest-actions">
+                {counted && (
+                  <span
+                    class="suggest-count"
+                    id={COUNT_ID}
+                    data-full={text.length >= SUGGESTION_MAX_LENGTH ? "" : undefined}
+                    aria-label={`${text.length} of ${SUGGESTION_MAX_LENGTH} characters`}
+                  >
+                    {text.length}/{SUGGESTION_MAX_LENGTH}
+                  </span>
+                )}
                 <button type="button" class="text-btn" onClick={() => close(true)}>
                   Cancel
                 </button>

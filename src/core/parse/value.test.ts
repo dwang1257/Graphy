@@ -109,3 +109,20 @@ describe("scanInputValues", () => {
     expect(result.error).toContain("nested");
   });
 });
+
+describe("parseInputResult limits and precision", () => {
+  it("accepts a 100x100 adjacency matrix", () => {
+    const row = `[${Array.from({ length: 100 }, () => 0).join(",")}]`;
+    const result = parseInputResult(`[${Array.from({ length: 100 }, () => row).join(",")}]`);
+    expect(result.error).toBeUndefined();
+    expect(result.values[0]).toHaveLength(100);
+  });
+
+  it("keeps the digits of integers beyond double precision", () => {
+    expect(parseInputResult("[9007199254740993,2,-123456789012345678901234567890]\n[None,9007199254740993]").values).toEqual([
+      ["9007199254740993", 2, "-123456789012345678901234567890"],
+      [null, "9007199254740993"],
+    ]);
+    expect(parseInputResult("[9007199254740991,1.5,1e3]").values).toEqual([[9007199254740991, 1.5, 1000]]);
+  });
+});

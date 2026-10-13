@@ -1,10 +1,14 @@
+import { limitCopy } from "../limits.js";
 import { emptyModel, type GEdge, type GraphModel } from "../types.js";
 import { isArray, isNestedArray, scalarText, type LCValue } from "./value.js";
 
 export const DIRECTED_EDGE_NAMES = [
-  "prerequisites", "times", "flights", "trust", "tickets", "relations", "redEdges", "blueEdges", "paths",
+  "prerequisites", "times", "flights", "trust", "tickets", "relations", "redEdges", "blueEdges", "paths", "richer",
 ] as const;
-export const EDGE_NAMES = [...DIRECTED_EDGE_NAMES, "edges", "connections", "dislikes", "roads", "adjacentPairs", "equations"] as const;
+export const EDGE_NAMES = [
+  ...DIRECTED_EDGE_NAMES, "edges", "connections", "dislikes", "roads", "adjacentPairs", "equations",
+  "edgeList", "edges1", "edges2", "meetings",
+] as const;
 export const ADJACENCY_NAMES = ["graph", "rooms", "adjList", "adjacencyList"] as const;
 export const MATRIX_GRAPH_NAMES = ["isConnected"] as const;
 export const GRAPH_NAMES = [...EDGE_NAMES, ...ADJACENCY_NAMES, ...MATRIX_GRAPH_NAMES] as const;
@@ -19,14 +23,16 @@ export interface GraphOptions {
   count?: number;
 }
 
-const NODE_TYPE = /\bNode\b/;
+const ONE_INDEXED_NAMES = ["times", "trust", "paths"];
+
+export const NODE_TYPE = /(?:\b|_)Node\b/;
 
 function has(names: readonly string[], name: string | undefined): boolean {
   return name !== undefined && names.includes(name);
 }
 
 export function graphLabel(text: string): string {
-  return text.replace(/[\t\n\v\f\r ,]/g, "_").slice(0, 12);
+  return text.replace(/[\t\n\v\f\r %,=\u{E000}]/gu, (c) => `%${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(2, "0")}`);
 }
 
 function isIndex(v: LCValue, size: number): boolean {
@@ -39,7 +45,9 @@ function isIndexRows(value: LCValue[][]): boolean {
 
 export function isAdjacencyList(value: LCValue): boolean {
   if (!isNestedArray(value) || value.length < 2) return false;
-  return new Set(value.map((row) => row.length)).size > 1 && isIndexRows(value);
+  const triangle = value.every((row, i) => row.length === i + 1);
+  const repeats = value.some((row) => new Set(row).size < row.length);
+  return new Set(value.map((row) => row.length)).size > 1 && !triangle && !repeats && isIndexRows(value);
 }
 
 function isSquareBinary(value: LCValue[][]): boolean {
@@ -49,10 +57,6 @@ function isSquareBinary(value: LCValue[][]): boolean {
 function isEdgeRows(value: LCValue[][]): boolean {
   const width = value[0]?.length ?? 2;
   return (width === 2 || width === 3) && value.every((row) => row.length === width && row.every((v) => !isArray(v) && v !== null));
-}
-
-export function isGraphParam(name: string | undefined, type = ""): boolean {
-  return has(GRAPH_NAMES, name) || NODE_TYPE.test(type);
 }
 
 export function graphForm(value: LCValue, options: GraphOptions = {}): GraphForm | undefined {
@@ -74,14 +78,9 @@ export function graphForm(value: LCValue, options: GraphOptions = {}): GraphForm
   return isIndexRows(value) ? "adjacency" : undefined;
 }
 
-export function graphNodeCount(value: LCValue, options: GraphOptions = {}): number {
-  return parseGraph(value, "a", options).nodes.length;
-}
-
 interface Builder {
   model: GraphModel;
   ids: Map<string, string>;
-  seen: Set<string>;
   paneId: string;
 }
 
@@ -96,13 +95,9 @@ function node(build: Builder, raw: LCValue): string {
 }
 
 function edge(build: Builder, from: string, to: string, label?: string): void {
-  const directed = build.model.directed;
-  const key = directed || from <= to ? `${from}>${to}` : `${to}>${from}`;
-  if (build.seen.has(key)) return;
-  build.seen.add(key);
   const entry: GEdge = { from, to, role: "normal" };
   if (label !== undefined) entry.label = label;
-  if (!directed) entry.undirected = true;
+  if (!build.model.directed) entry.undirected = true;
   build.model.edges.push(entry);
 }
 
@@ -111,19 +106,21 @@ function symmetric(pairs: ReadonlyArray<readonly [number, number]>): boolean {
   return pairs.every(([a, b]) => set.has(`${b},${a}`));
 }
 
-function edgeLabels(rows: LCValue[][], count: number | undefined): LCValue[] {
+function edgeLabels(rows: LCValue[][], { count, name, title }: GraphOptions): LCValue[] {
   const ends = rows.flatMap((row) => row.slice(0, 2));
-  if (count === undefined || !Number.isInteger(count) || count < 0) {
+  if (count === undefined) {
     const unique = [...new Map(ends.map((v) => [scalarText(v), v])).values()];
     return unique.every((v) => typeof v === "number") ? (unique as number[]).sort((a, b) => a - b) : unique;
   }
-  const base = ends.some((v) => v === count) ? 1 : 0;
+  const tooLarge = limitCopy(title ?? "Input", "node", count);
+  if (tooLarge) throw new Error(tooLarge);
+  const base = ends.includes(count) || (!ends.includes(0) && has(ONE_INDEXED_NAMES, name)) ? 1 : 0;
   return [...Array.from({ length: count }, (_, i) => i + base), ...ends];
 }
 
 export function parseGraph(value: LCValue, paneId: string, options: GraphOptions = {}): GraphModel {
   const model = emptyModel("graph", options.title);
-  const build: Builder = { model, ids: new Map(), seen: new Set(), paneId };
+  const build: Builder = { model, ids: new Map(), paneId };
   const form = graphForm(value, options);
   if (!form || !isArray(value)) {
     if (value !== null && value !== undefined) throw new Error(`${options.title ?? "Input"} is not a valid graph.`);
@@ -132,8 +129,8 @@ export function parseGraph(value: LCValue, paneId: string, options: GraphOptions
   const rows = value as LCValue[][];
 
   if (form === "edges") {
-    model.directed = has(DIRECTED_EDGE_NAMES, options.name);
-    for (const label of edgeLabels(rows, options.count)) node(build, label);
+    model.directed = has(DIRECTED_EDGE_NAMES, options.name) && !(options.name === "paths" && options.count !== undefined);
+    for (const label of edgeLabels(rows, options)) node(build, label);
     for (const row of rows) {
       const weight = row.length > 2 ? scalarText(row[2] ?? null) : undefined;
       edge(build, node(build, row[0] ?? null), node(build, row[1] ?? null), weight);
@@ -154,6 +151,12 @@ export function parseGraph(value: LCValue, paneId: string, options: GraphOptions
     });
   });
   model.directed = !symmetric(pairs);
-  for (const [a, b] of pairs) edge(build, node(build, a), node(build, b));
+  const seen = new Set<string>();
+  for (const [a, b] of pairs) {
+    const key = model.directed || a <= b ? `${a}>${b}` : `${b}>${a}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    edge(build, node(build, a), node(build, b));
+  }
   return model;
 }

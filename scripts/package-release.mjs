@@ -5,7 +5,6 @@ import { deflateRawSync } from "node:zlib";
 
 const ROOT_FILES = new Set(["injected.js", "manifest.json", "service-worker-loader.js", "src/panel/index.html"]);
 const ICON_PATTERN = /^icons\/icon(?:16|32|48|128)\.png$/;
-const WORKER_PATTERN = /^service-worker\.ts-[^/]+\.js$/;
 const ASSET_PATTERN = /^assets\/[^/]+\.(?:css|js|wasm|woff2?|ttf|otf)$/;
 const DEVELOPMENT_PATTERN = /(?:^|[._-])(?:test|spec)(?:[._-]|$)/i;
 const FILE_REFERENCE_PATTERN = /^[A-Za-z0-9._/-]+\.(?:css|html|js|json|png|svg|wasm|woff2?|ttf|otf)$/i;
@@ -21,7 +20,7 @@ export function selectReleaseFiles(filePaths) {
     .filter((filePath) => !filePath.split("/").includes("node_modules"))
     .filter((filePath) => !filePath.endsWith(".map"))
     .filter((filePath) => !DEVELOPMENT_PATTERN.test(filePath.split("/").at(-1) ?? ""))
-    .filter((filePath) => ROOT_FILES.has(filePath) || ICON_PATTERN.test(filePath) || WORKER_PATTERN.test(filePath) || ASSET_PATTERN.test(filePath))
+    .filter((filePath) => ROOT_FILES.has(filePath) || ICON_PATTERN.test(filePath) || ASSET_PATTERN.test(filePath))
     .sort();
 }
 

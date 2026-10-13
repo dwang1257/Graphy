@@ -1,4 +1,5 @@
 import { NODE_ID } from "../core/types.js";
+import { svgTitle } from "./svgTidy.js";
 
 export interface Point {
   x: number;
@@ -21,7 +22,7 @@ export function createMorphGeneration(): { next: () => number; isCurrent: (gener
 export function nodePositions(svgRoot: Element): Map<string, Point> {
   const out = new Map<string, Point>();
   for (const node of svgRoot.querySelectorAll("g.node")) {
-    const title = node.querySelector("title")?.textContent?.trim();
+    const title = svgTitle(node);
     if (!title || !NODE_ID.test(title)) continue;
     const shape =
       node.querySelector("ellipse") ||
@@ -94,7 +95,7 @@ export function animateGraphMorph(options: MorphOptions): MorphHandle {
   let settle: (() => void) | undefined;
 
   for (const node of toRoot.querySelectorAll("g.node")) {
-    const title = node.querySelector("title")?.textContent?.trim();
+    const title = svgTitle(node);
     if (!title || !NODE_ID.test(title)) continue;
     const start = from.get(title);
     const end = to.get(title);
@@ -115,7 +116,7 @@ export function animateGraphMorph(options: MorphOptions): MorphHandle {
 
   const ghostParent = toRoot.querySelector("g.graph") ?? toRoot;
   for (const source of fromRoot.querySelectorAll("g.node")) {
-    const id = source.querySelector("title")?.textContent?.trim();
+    const id = svgTitle(source);
     if (!id || !NODE_ID.test(id) || to.has(id)) continue;
     const ghost = source.cloneNode(true) as Element;
     ghost.setAttribute("data-graphy-state", "deleted");

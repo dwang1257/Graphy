@@ -25,8 +25,8 @@ interface HarnessOptions {
   delayGraphql?: boolean;
   session?: Record<string, string>;
   code?: string;
-  storedLanguage?: string;
-  domLanguage?: string;
+  language?: string;
+  monaco?: boolean;
   interpretIds?: Record<string, string>;
 }
 
@@ -72,6 +72,29 @@ class FakeXhr {
     if (this.responseType === "json") return this.text ? (JSON.parse(this.text) as unknown) : null;
     if (this.responseType === "blob") return new Blob([this.text]);
     return this.text;
+  }
+}
+
+class FakeModel {
+  private readonly listeners: Array<(event: { isFlush: boolean }) => void> = [];
+
+  constructor(private value: string, public languageId: string) {}
+
+  getValue(): string {
+    return this.value;
+  }
+
+  getLanguageId(): string {
+    return this.languageId;
+  }
+
+  onDidChangeContent(listener: (event: { isFlush: boolean }) => void): void {
+    this.listeners.push(listener);
+  }
+
+  setValue(value: string, isFlush = true): void {
+    this.value = value;
+    for (const listener of this.listeners) listener({ isFlush });
   }
 }
 
@@ -179,10 +202,34 @@ function installPage(options: HarnessOptions = {}) {
     return "";
   };
 
-  const codeEditor = {
-    cmView: { rootView: { view: { state: { doc: { toString: () => options.code ?? "class Solution {};" } } } } },
-  };
+  class HarnessStorage {
+    constructor(private readonly entries: Map<string, string>) {}
 
+    getItem(key: string): string | null {
+      return this.entries.get(key) ?? null;
+    }
+
+    setItem(key: string, value: string): void {
+      this.entries.set(key, value);
+    }
+
+    removeItem(key: string): void {
+      this.entries.delete(key);
+    }
+  }
+
+  const createListeners: Array<(model: FakeModel) => void> = [];
+  const languageListeners: Array<() => void> = [];
+  const notesModel = new FakeModel("", "plaintext");
+  let codeModel = new FakeModel(options.code ?? "class Solution {};", options.language ?? "cpp");
+  const monaco = {
+    editor: {
+      getEditors: () => [notesModel, codeModel].map((model) => ({ getModel: () => model })),
+      getModels: () => [new FakeModel("class Solution { other problem };", "cpp"), notesModel, codeModel],
+      onDidCreateModel: (listener: (model: FakeModel) => void) => createListeners.push(listener),
+      onDidChangeModelLanguage: (listener: () => void) => languageListeners.push(listener),
+    },
+  };
   const fakeWindow: Record<string, unknown> = {
     postMessage: (message: { type?: string; payload?: Snapshot }) => {
       messages.push(message);
@@ -222,18 +269,15 @@ function installPage(options: HarnessOptions = {}) {
       return Promise.resolve(new Response());
     },
   };
+  if (options.monaco !== false) fakeWindow.monaco = monaco;
   if (options.nextData !== undefined) fakeWindow.__NEXT_DATA__ = options.nextData;
 
   vi.stubGlobal("window", fakeWindow);
   vi.stubGlobal("location", locationState);
-  vi.stubGlobal("document", {
-    querySelectorAll: (selector: string) => (selector === ".cm-content" ? [codeEditor] : []),
-    querySelector: (selector: string) =>
-      selector.includes("headlessui-listbox-button") ? ({ textContent: options.domLanguage ?? "" } as HTMLElement) : null,
-    getElementById: () => null,
-  });
-  vi.stubGlobal("localStorage", { getItem: () => options.storedLanguage ?? JSON.stringify("cpp") });
-  vi.stubGlobal("sessionStorage", { getItem: (key: string) => session.get(key) ?? null });
+  vi.stubGlobal("document", { getElementById: () => null });
+  vi.stubGlobal("Storage", HarnessStorage);
+  vi.stubGlobal("localStorage", new HarnessStorage(new Map()));
+  vi.stubGlobal("sessionStorage", new HarnessStorage(session));
   class HarnessXhr extends FakeXhr {}
   vi.stubGlobal("XMLHttpRequest", HarnessXhr);
 
@@ -258,6 +302,22 @@ function installPage(options: HarnessOptions = {}) {
       locationState.pathname = path;
     },
     setSession: (key: string, value: string) => session.set(key, value),
+    setCode: (value: string, language?: string) => {
+      if (language !== undefined) {
+        codeModel.languageId = language;
+        for (const listener of languageListeners) listener();
+      }
+      codeModel.setValue(value);
+    },
+    typeCode: (value: string) => codeModel.setValue(value, false),
+    swapModel: (value: string) => {
+      codeModel = new FakeModel("", codeModel.languageId);
+      for (const listener of createListeners) listener(codeModel);
+      codeModel.setValue(value);
+    },
+    loadMonaco: () => {
+      fakeWindow.monaco = monaco;
+    },
     setCheck: (body: Record<string, unknown>) => {
       checkBody = body;
       checkRaw = undefined;
@@ -424,6 +484,25 @@ test("reopening keeps a Run's stdout when the edit cache still holds the Run's c
   expect(latest?.stdoutByCase).toEqual(["out"]);
 });
 
+test("keeps custom node metadata params only when the code signature misses testcase lines", async () => {
+  const lca: QuestionFixture = {
+    exampleTestcaseList: ["[3,5,1]\n5\n1"],
+    metaData: JSON.stringify({
+      name: "lowestCommonAncestor",
+      params: [{ name: "root", type: "integer[]" }, { name: "p", type: "integer" }, { name: "q", type: "integer" }],
+      manual: true,
+      typescriptCustomType: "class _Node {\n    val: number\n    parent: _Node | null\n}",
+    }),
+  };
+  const page = await boot({ nextData: nextDataFor("two-sum", lca) });
+
+  await run("[3,5,1]\n5\n1", { typed_code: "class Solution:\n    def lowestCommonAncestor(self, p: 'Node', q: 'Node') -> 'Node':\n        pass", lang: "python3" });
+  expect(page.snapshots().at(-1)?.params?.map((param) => param.name)).toEqual(["root", "p", "q"]);
+
+  await run("[3,5,1]\n5\n1", { typed_code: "class Solution:\n    def lca(self, root: 'Node', p: int, q: int) -> 'Node':\n        pass", lang: "python3" });
+  expect(page.snapshots().at(-1)?.params).toBeUndefined();
+});
+
 test("publishes a Run immediately with cases split by the parameter count, then again with stdout", async () => {
   const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM) });
 
@@ -473,13 +552,13 @@ test("splits linked-list and system design Runs into their cases", async () => {
   vi.resetModules();
   const stack = await boot({ path: "/problems/min-stack/", nextData: nextDataFor("min-stack", MIN_STACK) });
   expect(stack.snapshots()[0]?.cases).toEqual(MIN_STACK.exampleTestcaseList);
-  expect(stack.snapshots()[0]?.params).toBeUndefined();
+  expect(stack.snapshots()[0]?.params).toEqual([{ name: "operations", type: "opaque" }, { name: "arguments", type: "opaque" }]);
   await run("[\"MinStack\",\"push\"]\n[[],[1]]\n[\"MinStack\",\"getMin\"]\n[[],[]]");
   expect(stack.snapshots().at(-1)?.cases).toEqual([
     "[\"MinStack\",\"push\"]\n[[],[1]]",
     "[\"MinStack\",\"getMin\"]\n[[],[]]",
   ]);
-  expect(stack.snapshots().at(-1)?.params).toBeUndefined();
+  expect(stack.snapshots().at(-1)?.params).toEqual(stack.snapshots()[0]?.params);
 });
 
 test("keeps the previous cases when the Run input is blank", async () => {
@@ -525,7 +604,7 @@ test("waits for question metadata before splitting a Run sent during the load", 
   expect(page.snapshots()[1]?.cases).toEqual(["[1]\n2", "[3]\n4"]);
 });
 
-test("does not patch the network or capture anything while hooks are inactive", async () => {
+test("passes the network through without capturing anything while hooks are inactive", async () => {
   const page = installPage({ nextData: nextDataFor("two-sum", TWO_SUM) });
   const pythonCode = "class Solution:\n    def twoSum(self, nums, target):\n        return []\n";
   await import("./inject.js");
@@ -551,7 +630,6 @@ test("does not patch the network or capture anything while hooks are inactive", 
   expect(JSON.parse(page.sentBodies.at(-1) ?? "{}").typed_code).toBe(pythonCode);
   expect(page.snapshots()).toHaveLength(before);
 
-  expect(XMLHttpRequest.prototype.send).toBe(FakeXhr.prototype.send);
   const rawBody = JSON.stringify({ data_input: "[1]\n2", typed_code: pythonCode, lang: "python3" });
   const xhr = new XMLHttpRequest();
   xhr.open("POST", "https://leetcode.com/problems/two-sum/interpret_solution/");
@@ -559,6 +637,19 @@ test("does not patch the network or capture anything while hooks are inactive", 
   await flush();
   expect(page.xhrBodies().at(-1)).toBe(rawBody);
   expect(page.snapshots()).toHaveLength(before);
+});
+
+test("leaves wrappers installed later by other scripts in place when the panel closes", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM) });
+  const fetchWrapper = vi.fn();
+  const sendWrapper = vi.fn();
+  window.fetch = fetchWrapper;
+  XMLHttpRequest.prototype.send = sendWrapper;
+
+  page.deactivate();
+
+  expect(window.fetch).toBe(fetchWrapper);
+  expect(XMLHttpRequest.prototype.send).toBe(sendWrapper);
 });
 
 test("captures Runs and results sent through XMLHttpRequest", async () => {
@@ -711,13 +802,10 @@ test("keeps Run correlation bounded while still pairing the newest result", asyn
   expect(page.snapshots().at(-1)).toMatchObject({ cases: ["[39]\n39"], stdout: "newest" });
 });
 
-test("falls back to the DOM language when the stored language is not a string", async () => {
-  const page = await boot({
-    nextData: nextDataFor("two-sum", TWO_SUM),
-    storedLanguage: JSON.stringify({ value: "python3" }),
-    domLanguage: "Python3",
-  });
-  expect(page.snapshots()[0]?.lang).toBe("python3");
+test("captures TypeScript code and language from the active editor without a stored language", async () => {
+  const code = "function twoSum(nums: number[], target: number): number[] {\n}";
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM), code, language: "typescript" });
+  expect(page.snapshots()[0]).toMatchObject({ code, lang: "typescript" });
 });
 
 test("ignores repeated activation for the same problem", async () => {
@@ -895,4 +983,152 @@ test("keeps stripping check responses after the panel closes on an instrumented 
   poll.open("GET", "https://leetcode.com/submissions/detail/interp-1/check/");
   poll.send();
   expect(JSON.parse(poll.responseText)).toEqual({ state: "SUCCESS", code_output: ["done"] });
+});
+
+test("follows testcase edits live with one debounced snapshot", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM) });
+
+  sessionStorage.setItem("QD_TESTCASE_CACHE_two-sum", JSON.stringify([["[1]", "1"]]));
+  sessionStorage.setItem("QD_TESTCASE_CACHE_two-sum", JSON.stringify([["[9]", "9"], ["[1,8]", "9"]]));
+  sessionStorage.setItem("unrelated", "x");
+
+  await vi.waitFor(() => expect(page.snapshots()).toHaveLength(2));
+  expect(page.snapshots()[1]).toMatchObject({ cases: ["[9]\n9", "[1,8]\n9"], source: "editor", params: TWO_SUM_PARAMS });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(page.snapshots()).toHaveLength(2);
+});
+
+test("returns to the examples when LeetCode resets the edited testcases", async () => {
+  const page = await boot({
+    nextData: nextDataFor("two-sum", TWO_SUM),
+    session: { "QD_TESTCASE_CACHE_two-sum": JSON.stringify([["[9]", "9"]]) },
+  });
+  expect(page.snapshots()[0]?.cases).toEqual(["[9]\n9"]);
+
+  sessionStorage.removeItem("QD_TESTCASE_CACHE_two-sum");
+
+  await vi.waitFor(() => expect(page.snapshots()).toHaveLength(2));
+  expect(page.snapshots()[1]?.cases).toEqual(TWO_SUM.exampleTestcaseList);
+});
+
+test("ignores testcase edits while the panel is closed until it reopens", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM) });
+  page.deactivate();
+
+  sessionStorage.setItem("QD_TESTCASE_CACHE_two-sum", JSON.stringify([["[9]", "9"]]));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(page.snapshots()).toHaveLength(1);
+
+  page.activate();
+  await flush();
+  expect(page.snapshots().at(-1)?.cases).toEqual(["[9]\n9"]);
+});
+
+test("republishes the code and language after a language switch and keeps the Run's stdout", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM) });
+  await run("[4]\n5");
+  page.setCheck({ state: "SUCCESS", std_output_list: ["out"] });
+  await check();
+
+  page.setCode("class Solution:\n    def twoSum(self, nums, target):\n        pass", "python3");
+
+  await vi.waitFor(() => expect(page.snapshots().at(-1)?.lang).toBe("python3"));
+  expect(page.snapshots().at(-1)).toMatchObject({
+    cases: ["[4]\n5"],
+    code: "class Solution:\n    def twoSum(self, nums, target):\n        pass",
+    stdoutByCase: ["out"],
+  });
+});
+
+test("captures code only from a non-empty editor model", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM), code: "" });
+
+  expect(page.snapshots()[0]?.code).toBe("");
+});
+
+test("republishes the new problem's code once the editor swaps models after SPA navigation", async () => {
+  const page = await boot({
+    nextData: nextDataFor("two-sum", TWO_SUM),
+    graphql: { "maximum-depth-of-binary-tree": MAX_DEPTH },
+  });
+  page.navigate("/problems/maximum-depth-of-binary-tree/");
+  page.activate();
+  await flush();
+  expect(page.snapshots().at(-1)).toMatchObject({ slug: "maximum-depth-of-binary-tree", code: "class Solution {};" });
+
+  page.swapModel("class Solution { int maxDepth(TreeNode* root) {} };");
+
+  await vi.waitFor(() => expect(page.snapshots().at(-1)).toMatchObject({
+    slug: "maximum-depth-of-binary-tree",
+    code: "class Solution { int maxDepth(TreeNode* root) {} };",
+    cases: MAX_DEPTH.exampleTestcaseList,
+  }));
+});
+
+test("recomputes custom node params from the new problem's code after SPA navigation", async () => {
+  const randomList: QuestionFixture = {
+    exampleTestcaseList: ["[[7,null],[13,0]]"],
+    metaData: JSON.stringify({
+      name: "copyRandomList",
+      params: [{ name: "head", type: "ListNode" }],
+      manual: true,
+      typescriptCustomType: "class _Node {\n    val: number\n    next: _Node | null\n    random: _Node | null\n}",
+    }),
+  };
+  const page = await boot({
+    nextData: nextDataFor("two-sum", TWO_SUM),
+    graphql: { "copy-list-with-random-pointer": randomList },
+    code: "class Solution:\n    def twoSum(self, nums: List[int], target: int) -> List[int]:\n        pass",
+    language: "python3",
+  });
+  page.navigate("/problems/copy-list-with-random-pointer/");
+  page.activate();
+  await flush();
+  expect(page.snapshots().at(-1)?.params).toEqual([{ name: "head", type: "ListNode" }]);
+
+  page.swapModel("class Solution:\n    def copyRandomList(self, head: 'Optional[Node]') -> 'Optional[Node]':\n        pass");
+
+  await vi.waitFor(() => expect(page.snapshots().at(-1)?.code).toContain("copyRandomList"));
+  expect(page.snapshots().at(-1)?.params).toBeUndefined();
+});
+
+test("does not republish while the user types", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM) });
+
+  page.typeCode("class Solution { int x; };");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  expect(page.snapshots()).toHaveLength(1);
+});
+
+test("fills in code when Monaco loads after the panel opens", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM), monaco: false });
+  expect(page.snapshots()[0]).toMatchObject({ code: "", lang: "cpp" });
+
+  page.loadMonaco();
+  page.setCode("class Solution:\n    pass", "python3");
+
+  await vi.waitFor(() => expect(page.snapshots().at(-1)).toMatchObject({ code: "class Solution:\n    pass", lang: "python3" }));
+});
+
+test("fills in code once the editor loads after the first snapshot", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM), code: "" });
+  expect(page.snapshots()[0]?.code).toBe("");
+
+  page.setCode("class Solution {};");
+
+  await vi.waitFor(() => expect(page.snapshots().at(-1)).toMatchObject({ code: "class Solution {};", cases: TWO_SUM.exampleTestcaseList }));
+  page.deactivate();
+});
+
+test("reopening fills in code the editor had not loaded when the panel first opened", async () => {
+  const page = await boot({ nextData: nextDataFor("two-sum", TWO_SUM), code: "" });
+  expect(page.snapshots()[0]?.code).toBe("");
+
+  page.deactivate();
+  page.setCode("class Solution {};");
+  page.activate();
+  await flush();
+
+  expect(page.snapshots().at(-1)).toMatchObject({ code: "class Solution {};", cases: TWO_SUM.exampleTestcaseList });
 });

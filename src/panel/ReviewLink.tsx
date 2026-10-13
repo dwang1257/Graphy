@@ -3,6 +3,7 @@ import type { JSX } from "preact";
 import { loadReviewHidden, saveReviewHidden } from "../settings/storage.js";
 import { StarIcon } from "./icons.js";
 import { memo } from "./memo.js";
+import { useDismiss } from "./useDismiss.js";
 
 export const REVIEW_URL = "https://chromewebstore.google.com/detail/graphy-leetcode-graph-vis/amnjkcbkjhflapgmlphepddgfcmnnoid/reviews";
 
@@ -12,6 +13,7 @@ function ReviewLinkView({ shrunk }: { shrunk: boolean }): JSX.Element | null {
   const [hidden, setHidden] = useState(true);
   const [asking, setAsking] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
+  const link = useRef<HTMLAnchorElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -23,23 +25,12 @@ function ReviewLinkView({ shrunk }: { shrunk: boolean }): JSX.Element | null {
     };
   }, []);
 
-  useEffect(() => {
-    if (!asking) return;
-    const doc = root.current?.ownerDocument;
-    if (!doc) return;
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setAsking(false);
-    };
-    const onPointer = (event: PointerEvent): void => {
-      if (!root.current?.contains(event.target as Node)) setAsking(false);
-    };
-    doc.addEventListener("keydown", onKey);
-    doc.addEventListener("pointerdown", onPointer);
-    return () => {
-      doc.removeEventListener("keydown", onKey);
-      doc.removeEventListener("pointerdown", onPointer);
-    };
-  }, [asking]);
+  const close = (refocus: boolean): void => {
+    setAsking(false);
+    if (refocus) link.current?.focus();
+  };
+
+  useDismiss(root, asking, close);
 
   if (hidden) return null;
 
@@ -49,11 +40,13 @@ function ReviewLinkView({ shrunk }: { shrunk: boolean }): JSX.Element | null {
     <span class="review" ref={root}>
       <a
         class="icon-btn review-link"
+        ref={link}
         href={REVIEW_URL}
         target="_blank"
         rel="noopener noreferrer"
         title="Review Graphy"
         aria-label="Review Graphy on the Chrome Web Store"
+        aria-expanded={open}
         aria-controls={open ? PROMPT_ID : undefined}
         onClick={() => setAsking(true)}
       >

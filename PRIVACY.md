@@ -1,6 +1,6 @@
 # Privacy Policy for Graphy
 
-Last updated: October 7, 2026
+Last updated: October 10, 2026
 
 Graphy is a Chrome extension that draws LeetCode custom test cases as graphs.
 It is made by Dylan Wang (`dwang2022@gmail.com`).
@@ -10,10 +10,7 @@ The only data Graphy sends anywhere other than LeetCode is a suggestion you choo
 
 ## Where Graphy runs
 
-Graphy's content script loads on pages at:
-
-- [leetcode.com](https://leetcode.com)
-- [leetcode.cn](https://leetcode.cn)
+Graphy's content script loads on pages at [leetcode.com](https://leetcode.com).
 
 It only opens its panel and reads page data on problem pages (`/problems/...`).
 It does not run on other websites.
@@ -24,8 +21,9 @@ On those pages, Graphy reads the following in your browser so it can draw and up
 
 - The problem slug from the page URL
 - The problem's example test cases, from the page data or from LeetCode's own GraphQL API
-- The solution in the editor
-- Custom test cases, including edits LeetCode keeps in the page's session storage
+- The solution in the editor, read from the page's code editor (Monaco)
+- Custom test cases, including the test case edits LeetCode keeps for that problem in the page's session storage
+- Whether LeetCode is showing its light or dark theme, so the panel can match it
 - Language selection, including LeetCode's saved language preference in the page's local storage
 - Run requests and results from LeetCode's judge (stdout used for playback)
 
@@ -70,8 +68,10 @@ To ask for a response to be deleted, email `dwang2022@gmail.com` with roughly wh
 
 Graphy uses Chrome’s `storage` permission:
 
-- **Sync storage:** colors, layout, auto-open, whether you hid the review button, and similar preferences, so they can follow your Chrome profile across devices if you are signed in.
-- **Local storage:** panel position/size, the structure type you pick for a problem (stored by problem slug), and optional background or node images you choose. Images stay on the device because they are too large for sync.
+- **Sync storage:** the theme mode (Auto, Light, or Dark), the background, node fill, and edge colors for each theme, the node shape, edge style, and display toggles such as arrowheads and null children, and whether you hid the review button, so they can follow your Chrome profile across devices if you are signed in.
+  Each settings write also carries a random marker that is created fresh each time the panel loads, so open tabs can tell their own writes apart; it does not identify you.
+- **Local storage:** panel position, size, and whether it is open or collapsed, the structure type you pick for a problem (stored by problem slug), and optional background or node images you choose.
+  Images stay on the device because they are too large for sync.
 
 Uninstalling Graphy removes this stored data.
 

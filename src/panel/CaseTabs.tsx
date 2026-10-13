@@ -57,7 +57,7 @@ function CaseTabsView({ count, selection, onChange }: Props): JSX.Element {
       const first = !placedRef.current;
       if (first) indicator.classList.add("is-instant");
       indicator.hidden = false;
-      indicator.style.transform = `translate(${tab.offsetLeft}px, ${tab.offsetTop + tab.offsetHeight}px) scaleX(${tab.offsetWidth})`;
+      indicator.style.transform = `translate(${tab.offsetLeft}px, ${tab.offsetTop}px) scaleX(${tab.offsetWidth})`;
       if (first) {
         void indicator.offsetWidth;
         indicator.classList.remove("is-instant");
@@ -97,7 +97,7 @@ function CaseTabsView({ count, selection, onChange }: Props): JSX.Element {
         return (
           <button
             ref={(element) => { tabRefs.current[position] = element; }}
-            class={tab === CUSTOM_CASE ? "case-pill case-pill-custom" : "case-pill"}
+            class="case-pill"
             role="tab"
             key={tab}
             id={caseTabId(tab)}

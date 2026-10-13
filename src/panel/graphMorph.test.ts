@@ -66,7 +66,7 @@ describe("morph ghosts", () => {
     vi.stubGlobal("cancelAnimationFrame", () => undefined);
     const parser = new dom.DOMParser();
     const svg = (ids: string[]) => parser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg"><g class="graph">${ids.map((id) => `<g class="node"><title>${id}</title><ellipse cx="1" cy="1"/></g>`).join("")}</g></svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg"><g class="graph">${ids.map((id) => `<g class="node" data-graphy-title="${id}"><ellipse cx="1" cy="1"/></g>`).join("")}</g></svg>`,
       "image/svg+xml",
     ).documentElement as unknown as Element;
     const from = svg(["a0", "a1", "z0", "a1~", "t_a"]);

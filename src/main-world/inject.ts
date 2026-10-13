@@ -18,19 +18,35 @@ import {
   parseQuestion,
   questionFromGraphql,
   questionFromNextData,
+  snapshotParams,
   splitDataInput,
   type QuestionData,
 } from "./question.js";
 import { extractRunStdout, extractRunStdoutByCase } from "./runResult.js";
 
-interface CMNode extends HTMLElement {
-  cmView?: { rootView?: { view?: { state?: { doc?: { toString(): string } } } } };
+interface MonacoModel {
+  getValue(): string;
+  getLanguageId(): string;
+  onDidChangeContent(listener: (event: { isFlush: boolean }) => void): unknown;
+}
+
+interface MonacoEditorApi {
+  getEditors(): Array<{ getModel(): MonacoModel | null }>;
+  getModels(): MonacoModel[];
+  onDidCreateModel(listener: (model: MonacoModel) => void): unknown;
+  onDidChangeModelLanguage(listener: () => void): unknown;
+}
+
+interface MonacoApi {
+  editor?: MonacoEditorApi;
 }
 
 interface ProblemState {
   slug: string;
   lineCount: number | null;
+  examples: string[];
   params?: SnapshotParam[];
+  manual?: boolean;
   loaded: boolean;
   loading: boolean;
   queue: Promise<void>;
@@ -51,7 +67,6 @@ interface PendingRun {
   snapshot: Snapshot | null;
 }
 
-const CODE_HINTS = /class\s+Solution|def\s+\w+\s*\(|func\s+\w+|impl\s+Solution|var\s+\w+\s*=\s*function|public\s+class|^\s*(?:int|char|void|double|bool|struct)\b[^=\n]*\(/m;
 const LOAD_ERROR = "Couldn't load this problem's testcases. Press Run to capture them.";
 const TOO_LARGE_ERROR = "This testcase is too large to draw.";
 const FALLBACK_LANG = "cpp";
@@ -60,6 +75,7 @@ const RUN_URL = /\/interpret_solution\/?$|\/interpret_solution\//;
 const CHECK_URL = /\/submissions\/detail\/([^/?]+)\/check\/?/;
 const IN_FLIGHT = new Set(["PENDING", "STARTED"]);
 const MAX_PENDING_RUNS = 32;
+const REFRESH_DELAY_MS = 150;
 
 let problem: ProblemState | null = null;
 let tracingEnabled = false;
@@ -67,6 +83,10 @@ let hooksActive = false;
 let nextRunSequence = 0;
 const pendingRuns = new Map<number, PendingRun>();
 const pendingResults = new Map<string, PendingRun>();
+let storagePatched = false;
+let monacoWatched = false;
+let watchedEditor: MonacoEditorApi | undefined;
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
 function onPageMessage(event: MessageEvent): void {
   if (event.source !== window) return;
@@ -82,18 +102,19 @@ function onPageMessage(event: MessageEvent): void {
 
 window.addEventListener("message", onPageMessage);
 
-function docOf(content: CMNode): string | null {
-  const view = content.cmView?.rootView?.view;
-  const text = view?.state?.doc?.toString();
-  return typeof text === "string" ? text : null;
+function codeModel(): MonacoModel | undefined {
+  try {
+    return (window as { monaco?: MonacoApi }).monaco?.editor
+      ?.getEditors()
+      .map((editor) => editor.getModel())
+      .find((model): model is MonacoModel => !!model && model.getLanguageId() !== "plaintext" && model.getValue() !== "");
+  } catch {
+    return undefined;
+  }
 }
 
 function captureCode(): string {
-  for (const el of document.querySelectorAll<CMNode>(".cm-content")) {
-    const text = docOf(el);
-    if (text !== null && CODE_HINTS.test(text)) return text;
-  }
-  return "";
+  return codeModel()?.getValue() ?? "";
 }
 
 function slugOf(): string {
@@ -105,26 +126,10 @@ function isLang(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_LANG_LENGTH;
 }
 
-function storedLang(): unknown {
-  try {
-    const raw = localStorage.getItem("global_lang");
-    return raw ? (JSON.parse(raw) as unknown) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function domLang(): string {
-  const button = document.querySelector<HTMLElement>("[id^='headlessui-listbox-button'], button[data-state]");
-  return (button?.textContent ?? "").trim().toLowerCase().replace(/[^a-z0-9+#]/g, "");
-}
-
 function langOf(requested?: string): string {
   if (isLang(requested)) return requested;
-  const stored = storedLang();
-  if (isLang(stored)) return stored;
-  const fromDom = domLang();
-  return isLang(fromDom) ? fromDom : FALLBACK_LANG;
+  const fromEditor = codeModel()?.getLanguageId();
+  return isLang(fromEditor) ? fromEditor : FALLBACK_LANG;
 }
 
 function post(snapshot: Snapshot): void {
@@ -168,7 +173,8 @@ function snapshotOf(
     source,
     at: Date.now(),
   };
-  if (state.params) snapshot.params = state.params;
+  const params = snapshotParams(state, code, lang);
+  if (params) snapshot.params = params;
   if (!fits) snapshot.captureError = TOO_LARGE_ERROR;
   return snapshot;
 }
@@ -233,10 +239,12 @@ function load(state: ProblemState): void {
     const question = data ? parseQuestion(data) : null;
     state.loaded = question !== null;
     state.lineCount = question?.lineCount ?? null;
+    state.examples = question?.cases ?? [];
     if (question?.params) state.params = question.params;
     else delete state.params;
+    state.manual = question?.manual === true;
     if (state.snapshot?.source === "network") return;
-    const cases = editedCases(state.slug, state.lineCount) ?? question?.cases ?? [];
+    const cases = editedCases(state.slug, state.lineCount) ?? state.examples;
     const snapshot = snapshotOf(state, "editor", cases, captureCode(), langOf());
     if (cases.length === 0) snapshot.captureError = LOAD_ERROR;
     commit(state, snapshot);
@@ -250,6 +258,7 @@ function problemFor(slug: string): ProblemState {
   problem = {
     slug,
     lineCount: null,
+    examples: [],
     loaded: false,
     loading: false,
     queue: Promise.resolve(),
@@ -265,11 +274,74 @@ function ensureLoaded(state: ProblemState): void {
 }
 
 function refreshEdits(state: ProblemState): void {
-  if (!state.loaded || !state.snapshot) return;
-  const cases = editedCases(state.slug, state.lineCount);
-  if (!cases) return;
-  const snapshot = snapshotOf(state, "editor", cases, captureCode(), langOf());
-  if (!sameCases(snapshot.cases, state.snapshot.cases)) commit(state, snapshot);
+  const current = state.snapshot;
+  if (!current) return;
+  const cases = editedCases(state.slug, state.lineCount) ?? (current.source === "editor" ? state.examples : current.cases);
+  const fresh = snapshotOf(state, "editor", cases, captureCode(), langOf());
+  const same = sameCases(fresh.cases, current.cases);
+  if (same && fresh.lang === current.lang && fresh.code === current.code) return;
+  commit(state, same ? { ...current, code: fresh.code, lang: fresh.lang, params: fresh.params, at: fresh.at } : fresh);
+}
+
+function scheduleRefresh(): void {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    const state = problem;
+    if (hooksActive && state) enqueue(state, () => refreshEdits(state));
+  }, REFRESH_DELAY_MS);
+}
+
+function patchStorage(): void {
+  if (storagePatched || typeof Storage === "undefined") return;
+  storagePatched = true;
+  const { setItem, removeItem } = Storage.prototype;
+  const watched = (key: string) => hooksActive && problem && key === editCacheKey(problem.slug);
+  Storage.prototype.setItem = function patchedSetItem(this: Storage, key: string, value: string) {
+    setItem.call(this, key, value);
+    if (watched(key)) scheduleRefresh();
+  };
+  Storage.prototype.removeItem = function patchedRemoveItem(this: Storage, key: string) {
+    removeItem.call(this, key);
+    if (watched(key)) scheduleRefresh();
+  };
+}
+
+function watchEditor(api: MonacoApi | undefined): void {
+  const editor = api?.editor;
+  if (!editor || editor === watchedEditor) return;
+  watchedEditor = editor;
+  const watchModel = (model: MonacoModel) => model.onDidChangeContent((event) => {
+    if (event.isFlush) scheduleRefresh();
+  });
+  try {
+    editor.getModels().forEach(watchModel);
+    editor.onDidCreateModel((model) => {
+      watchModel(model);
+      scheduleRefresh();
+    });
+    editor.onDidChangeModelLanguage(scheduleRefresh);
+  } catch {
+    return;
+  }
+}
+
+function watchMonaco(): void {
+  if (monacoWatched) return;
+  monacoWatched = true;
+  let api = (window as { monaco?: MonacoApi }).monaco;
+  if (api) {
+    watchEditor(api);
+    return;
+  }
+  Object.defineProperty(window, "monaco", {
+    configurable: true,
+    enumerable: true,
+    get: () => api,
+    set: (value: MonacoApi) => {
+      api = value;
+      watchEditor(value);
+    },
+  });
 }
 
 function parseRunBody(body: unknown): RunRequest | null {
@@ -387,10 +459,7 @@ function completeRun(url: string, body: Record<string, unknown> | null): void {
 }
 
 function outgoingRun<T>(body: T): T | string {
-  const rewritten = tracingEnabled ? instrumentRunBody(body) : null;
-  if (rewritten === null) return body;
-  instrumented = true;
-  return rewritten;
+  return (tracingEnabled ? instrumentRunBody(body) : null) ?? body;
 }
 
 function prepareRun<T>(body: T): { sequence: number | undefined; body: T | string } {
@@ -544,7 +613,6 @@ function xhrBody(xhr: XMLHttpRequest): Record<string, unknown> | null {
 }
 
 let networkPatched = false;
-let instrumented = false;
 let nativeFetch: typeof window.fetch;
 let nativeOpen: typeof XMLHttpRequest.prototype.open;
 let nativeSend: typeof XMLHttpRequest.prototype.send;
@@ -555,7 +623,7 @@ function patchNetwork(): void {
   nativeFetch = window.fetch;
   window.fetch = function patched(this: typeof globalThis, input: RequestInfo | URL, init?: RequestInit) {
     const url = requestUrl(input);
-    if (CHECK_URL.test(url) && (hooksActive || instrumented)) return fetchCheck(this, url, input, init);
+    if (CHECK_URL.test(url)) return fetchCheck(this, url, input, init);
     if (hooksActive && RUN_URL.test(url)) return fetchRun(this, input, init);
     return nativeFetch.call(this, input, init);
   };
@@ -572,7 +640,7 @@ function patchNetwork(): void {
   XMLHttpRequest.prototype.send = function send(this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
     const url = xhrUrls.get(this) ?? "";
     const isCheck = CHECK_URL.test(url);
-    if (isCheck && (hooksActive || instrumented)) stripXhr(this);
+    if (isCheck) stripXhr(this);
     if (!hooksActive) return nativeSend.call(this, body);
     const isRun = RUN_URL.test(url);
     const run = isRun ? prepareRun(body) : { sequence: undefined, body };
@@ -596,20 +664,14 @@ function patchNetwork(): void {
   networkPatched = true;
 }
 
-function unpatchNetwork(): void {
-  if (!networkPatched) return;
-  window.fetch = nativeFetch;
-  XMLHttpRequest.prototype.open = nativeOpen;
-  XMLHttpRequest.prototype.send = nativeSend;
-  networkPatched = false;
-}
-
 function activate(): void {
   const slug = slugOf();
   if (!slug) return;
   if (hooksActive && problem?.slug === slug) return;
   hooksActive = true;
   patchNetwork();
+  patchStorage();
+  watchMonaco();
   const state = problemFor(slug);
   ensureLoaded(state);
   enqueue(state, () => {
@@ -622,7 +684,6 @@ function deactivate(): void {
   if (!hooksActive) return;
   hooksActive = false;
   clearPending();
-  if (!instrumented) unpatchNetwork();
   if (problem) problem.posted = null;
   postClear();
 }

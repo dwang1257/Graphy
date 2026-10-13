@@ -4,10 +4,11 @@ import { parseBinaryTree } from "./parse/binaryTree.js";
 import { parseLinkedLists } from "./parse/linkedList.js";
 import { parseGraph } from "./parse/graph.js";
 import { parseMatrix } from "./parse/matrix.js";
+import { parseRandomList } from "./parse/randomList.js";
 import { initialTopology, layoutKeyOf, sceneModel, type SceneTopology } from "./scene.js";
 import type { GraphModel, Links, Pane } from "./types.js";
 
-const opts = { showTerminal: true };
+const opts = { showTerminal: true, showNullChildren: false };
 
 function treePane(values: Array<number | null>, id = "a", title = "root"): Pane {
   return { id, title, model: parseBinaryTree(values, title, id) };
@@ -96,6 +97,28 @@ describe("sceneModel trees", () => {
     const cyclic = edit(initialTopology([pane]), { links: { a1: { right: "a0" } } });
     expect(edgesOf(sceneModel([pane], cyclic, opts))).toEqual(["a0>a1", "a1>a0(cycle)"]);
   });
+
+  it("draws an edge to a shared child that is not an ancestor as a loose normal edge", () => {
+    const pane = treePane([1, 2, 3]);
+    const shared = edit(initialTopology([pane]), { links: { a1: { right: "a2" } } });
+    const model = sceneModel([pane], shared, opts);
+    expect(edgesOf(model).sort()).toEqual(["a0>a1", "a0>a2", "a1>a2"]);
+    expect(model.edges).toContainEqual({ from: "a1", to: "a2", role: "normal", constraint: false });
+  });
+
+  it("marks a self loop as a cycle", () => {
+    const pane = treePane([1]);
+    const looped = edit(initialTopology([pane]), { links: { a0: { left: "a0" } } });
+    expect(edgesOf(sceneModel([pane], looped, opts))).toEqual(["a0>a0(cycle)"]);
+  });
+
+  it("gives leaves null children only when null children are shown", () => {
+    const pane = treePane([1, 2]);
+    const nulls = (showNullChildren: boolean) =>
+      sceneModel([pane], initialTopology([pane]), { ...opts, showNullChildren }).nodes.filter((n) => n.role === "null").map((n) => n.id);
+    expect(nulls(false)).toEqual(["a0_R"]);
+    expect(nulls(true)).toEqual(["a0_R", "a1_L", "a1_R"]);
+  });
 });
 
 describe("sceneModel lists", () => {
@@ -103,7 +126,7 @@ describe("sceneModel lists", () => {
     const pane = listPane([1, 2, 3]);
     const model = sceneModel([pane], initialTopology([pane]), opts);
     expect(rowsOf(model)).toEqual(["a0 a1 a2 a2~"]);
-    expect(rowsOf(sceneModel([pane], initialTopology([pane]), { showTerminal: false }))).toEqual(["a0 a1 a2"]);
+    expect(rowsOf(sceneModel([pane], initialTopology([pane]), { showTerminal: false, showNullChildren: false }))).toEqual(["a0 a1 a2"]);
   });
 
   it("splits a half reversed list into two rows", () => {
@@ -152,6 +175,21 @@ describe("sceneModel grids and empties", () => {
     expect(model.nodes.map((n) => n.id)).toEqual(expect.arrayContaining(["t_a", "t_b", "b_grid"]));
   });
 
+  it("treats a matrix of empty rows as an empty pane", () => {
+    for (const rows of [[[]], [[], []]]) {
+      const grid: Pane = { id: "a", title: "grid", model: parseMatrix(rows, "grid") };
+      expect(sceneModel([grid], initialTopology([grid]), opts).nodes).toEqual([]);
+    }
+  });
+
+  it("keeps grids and graphs in parameter order", () => {
+    const graph: Pane = { id: "a", title: "equations", model: parseGraph([["a", "b"]], "a", { name: "equations" }) };
+    const grid: Pane = { id: "b", title: "queries", model: parseMatrix([["a", "c"]], "queries") };
+    const ids = sceneModel([graph, grid], initialTopology([graph, grid]), opts).nodes.map((n) => n.id);
+    expect(ids.indexOf("t_a")).toBeLessThan(ids.indexOf("t_b"));
+    expect(ids.indexOf("a0")).toBeLessThan(ids.indexOf("b_grid"));
+  });
+
   it("marks empty panes with their own terminal only when several panes are drawn", () => {
     const panes = [listPane([], "a", "list1"), listPane([0], "b", "list2")];
     const model = sceneModel(panes, initialTopology(panes), opts);
@@ -198,5 +236,43 @@ describe("graph scenes", () => {
 
     expect(model.engine).toBeUndefined();
     expect(model.nodes.filter((node) => node.role === "title").map((node) => node.label)).toEqual(["root", "prerequisites"]);
+  });
+
+  it("hangs every source node of a titled graph below its title", () => {
+    const red: Pane = { id: "a", title: "redEdges", model: parseGraph([[0, 1], [1, 2]], "a", { name: "redEdges", count: 3 }) };
+    const blue: Pane = { id: "b", title: "blueEdges", model: parseGraph([], "b", { name: "blueEdges", count: 3 }) };
+    const model = sceneModel([red, blue], initialTopology([red, blue]), opts);
+    const spines = model.edges.filter((e) => e.role === "spine").map((e) => `${e.from}>${e.to}`);
+    expect(spines).toEqual(["t_a>a0", "t_b>b0", "t_b>b1", "t_b>b2"]);
+  });
+});
+
+describe("random pointer list scenes", () => {
+  const pane: Pane = { id: "a", title: "head", model: parseRandomList([[7, null], [13, 0], [11, 4], [10, 2], [1, 1]], "head", "a") };
+
+  it("draws random links as loose edges after the row and fans adjacent pairs around a straight next edge", () => {
+    const model = sceneModel([pane], initialTopology([pane]), opts);
+    const edges = model.edges.map((e) => `${e.from}>${e.to}:${e.role}`);
+
+    expect(model.ranks.map((r) => r.ids.join(","))).toEqual(["a0,a1,a2,a3,a4,a4~"]);
+    expect(edges.filter((e) => e.endsWith(":random"))).toEqual(["a1>a0:random", "a2>a4:random", "a3>a2:random", "a4>a1:random"]);
+    expect(edges.indexOf("a0>a1:spine")).toBeLessThan(edges.indexOf("a0>a1:normal"));
+    expect(edges.indexOf("a2>a3:spine")).toBeLessThan(edges.indexOf("a2>a3:normal"));
+    expect(edges.filter((e) => e.endsWith(":spine"))).toHaveLength(2);
+    expect(model.edges.filter((e) => e.role === "spine").every((e) => "constraint" in e && e.constraint === false)).toBe(true);
+  });
+
+  it("draws self random links and skips random links to hidden nodes", () => {
+    const self: Pane = { id: "a", title: "head", model: parseRandomList([[1, 1], [2, 1]], "head", "a") };
+    const topology = initialTopology([self]);
+    expect(sceneModel([self], topology, opts).edges.filter((e) => e.role === "random").map((e) => `${e.from}>${e.to}`)).toEqual(["a0>a1", "a1>a1"]);
+    const hidden = { ...topology, deleted: new Set(["a1"]) };
+    expect(sceneModel([self], hidden, opts).edges.some((e) => e.role === "random")).toBe(false);
+  });
+
+  it("changes the layout key when a random link moves", () => {
+    const topology = initialTopology([pane]);
+    expect(layoutKeyOf(edit(topology, { links: { a4: { random: "a0" } } }))).not.toBe(layoutKeyOf(topology));
+    expect(layoutKeyOf(initialTopology([listPane([1, 2])]))).not.toContain("~");
   });
 });

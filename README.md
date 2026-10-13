@@ -66,9 +66,10 @@
 ## About The Project
 
 Graphy is a highly customizable graph visualizer for LeetCode problems.
-You can restyle the canvas, nodes, and edges as you please, and every change shows up on the graph instantly.
+You can restyle the background, nodes, and edges as you please, and every change shows up on the graph instantly.
 
-Graphy reads the test case straight out of the editor and renders it in a floating panel next to the problem. Currently it supports binary trees, linked lists, and graphs.
+Graphy reads the test case straight out of the editor and renders it in a floating panel next to the problem.
+It draws binary trees, N-ary trees, linked lists, random pointer lists, grids, and graphs.
 
 It can also show how your code runs on that drawing.
 Hit **Run** and Graphy steps through your solution: the current node, the nodes you have already visited, the frontier (queue or stack), and named pointers as the algorithm moves.
@@ -82,7 +83,9 @@ Other languages can print `#graphy` lines to drive the same playback.
 | Structure | Example input |
 | --- | --- |
 | Binary tree | `[3,9,20,null,null,15,7]` |
+| N-ary tree | `[1,null,3,2,4,null,5,6]` |
 | Linked list | `[1,2,3,4]`, `pos = 1` |
+| Random pointer list | `[[7,null],[13,0],[11,4],[10,2],[1,0]]` |
 | Grid | `["11110","10001"]`, `[[2,1,1],[1,1,0],[0,1,1]]` |
 | Graph | `[[1,0],[2,1]]` (edge list), `[[1,2],[3],[3],[]]` (adjacency list), `[[1,1,0],[1,1,0],[0,0,1]]` (adjacency matrix) |
 
@@ -114,14 +117,17 @@ Graphy is a Chrome extension. Install it from the [Chrome Web Store](https://chr
 
 1. Open the Chrome Web Store and search for **Graphy**.
 2. Click **Add to Chrome**.
-3. Open a problem on [leetcode.com](https://leetcode.com) or [leetcode.cn](https://leetcode.cn). The panel appears next to the editor.
+3. Open a problem on [leetcode.com](https://leetcode.com).
+   A **Graphy** button appears in the bottom-right corner of the page.
 
-Click the Graphy icon in the toolbar to show or hide the panel.
+The first time you open a problem with a structure Graphy can draw, the panel opens by itself.
+After that, Graphy remembers whether you left the panel open or closed.
+Click the **Graphy** button or the Graphy icon in the toolbar to show or hide the panel.
 
 ### Privacy and data use
 
 Graphy reads the LeetCode editor, custom testcase inputs, and Run output locally in your browser to draw and trace graphs.
-Graphy stores visual settings in Chrome sync storage, and stores panel geometry and selected images in local storage.
+Graphy stores visual settings in Chrome sync storage, and stores panel geometry, per-problem structure choices, and selected images in local storage.
 Graphy does not send this data to a Graphy server.
 If you send a suggestion from the panel, Graphy sends your text, the extension version, and the problem slug to the developer through Google Forms.
 Fonts ship inside the extension, so the panel makes no requests to Google Fonts or any other third party.
@@ -137,13 +143,14 @@ Changes apply to the graph as you make them, including while you drag a color pi
 
 | Group | Settings |
 | --- | --- |
-| Theme | Light or Dark |
-| Nodes | Shape, fill color, and an optional image |
+| Theme | Auto, Light, or Dark |
+| Background | An image or a solid color |
+| Nodes | An image, shape, and fill color |
 | Edges | Line style, color, and arrowheads |
-| Canvas | Background color and an optional image |
 | Display | Null children in trees, grid indices, and the list end marker |
 
-Colors and images are saved per theme, so Light and Dark each keep their own palette.
+**Auto** is the default and follows LeetCode's light or dark theme.
+Colors and images are saved per theme, so Light and Dark each keep their own palette, and Auto uses whichever one matches LeetCode.
 **Reset Light theme** (or **Reset Dark theme**) restores that theme's default colors, and **Undo reset** stays available for a few seconds afterwards.
 Press **Escape** or click outside the drawer to close it.
 
@@ -177,7 +184,8 @@ In other languages, print lines that start with `#graphy` followed by one or mor
 | `frontier <refs>` | Replaces the frontier |
 | `clear` | Clears all highlights |
 
-A reference is a node value such as `5`, a node id such as `a3`, or a grid cell such as `2,3`.
+A reference is a node value such as `5`, a node id such as `a3`, or a grid cell such as `2,3` or `2.3`.
+Prefix a cell with its grid id, as in `b2,3`, to reach a grid other than the first.
 For example, `print("#graphy walk 1 2 4")` walks three nodes of a tree.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -186,8 +194,7 @@ For example, `print("#graphy walk 1 2 4")` walks three nodes of a tree.
 ## Development
 
 Graphy is built with Vite and CRXJS.
-Install dependencies with `npm install`, which also keeps packages in `node_modules.nosync` so iCloud does not evict them.
-Run a plain `npm install` again after adding a package, because `npm install <package>` skips that step.
+Install dependencies with `npm install`.
 
 | Command | What it does |
 | --- | --- |
@@ -201,6 +208,7 @@ The harness renders the real panel inside a stand-in LeetCode host, with an in-m
 It never writes to `dist/`, so use it instead of `npm run dev` for quick visual checks.
 From the browser console, `window.graphyHarness` can send samples, resize the panel, and switch themes.
 
+`dist/` is not checked in, so run `npm run build` before loading the extension.
 To try a build in Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select `dist/`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

@@ -1,8 +1,9 @@
 import type { JSX, Ref } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 
-import { KIND_LABELS, isStructureKind, type StructureKind } from "../core/types.js";
-import { MAX_CUSTOM_FIELDS, splitPastedValues, type CustomField, type FieldKind } from "./customCase.js";
+import { KIND_LABELS, isStructureKind, type ParseFailure, type StructureKind } from "../core/types.js";
+import { MAX_CUSTOM_FIELDS, addField, pasteValues, removeField, setFieldKind, setFieldValue, splitPastedValues } from "./customCase.js";
+import type { CustomField, DraftUpdate, FieldKind } from "./customCase.js";
 import { CloseIcon } from "./icons.js";
 import { memo } from "./memo.js";
 import { NONE_KIND_LABEL, autoKindLabel, structureKindOptions } from "./structureKind.js";
@@ -10,13 +11,19 @@ import { NONE_KIND_LABEL, autoKindLabel, structureKindOptions } from "./structur
 interface Props {
   fields: CustomField[];
   canAddField: boolean;
-  onValueChange: (index: number, value: string) => void;
-  onKindChange: (index: number, kind: FieldKind) => void;
-  onPasteValues: (index: number, values: string[]) => void;
-  onAddField: () => void;
-  onRemoveField: (index: number) => void;
+  onDraft: (update: DraftUpdate) => void;
   onApply: () => void;
+  failures?: readonly ParseFailure[];
   inputRef?: Ref<HTMLTextAreaElement>;
+}
+
+export function customErrorId(index: number): string {
+  return `graphy-custom-error-${index}`;
+}
+
+function errorIdsFor(name: string, failures: readonly ParseFailure[]): string | undefined {
+  const ids = failures.flatMap((failure, i) => (failure.paramName === name || failure.paramName === "input" ? [customErrorId(i)] : []));
+  return ids.length > 0 ? ids.join(" ") : undefined;
 }
 
 function fieldKindLabel(kind: FieldKind, detected: StructureKind | undefined): string {
@@ -35,7 +42,7 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
 }
 
 function CustomInputView(props: Props): JSX.Element {
-  const { fields } = props;
+  const { fields, failures = [] } = props;
   const baseId = useId();
   const fieldRefs = useRef<Array<HTMLTextAreaElement | null>>([]);
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
@@ -58,7 +65,7 @@ function CustomInputView(props: Props): JSX.Element {
     const values = splitPastedValues(event.clipboardData?.getData("text/plain") ?? "");
     if (!values) return;
     event.preventDefault();
-    props.onPasteValues(index, values);
+    props.onDraft((draft, signature) => pasteValues(draft, index, values, signature));
     const last = props.canAddField ? MAX_CUSTOM_FIELDS - 1 : fields.length - 1;
     setFocusIndex(Math.min(index + values.length - 1, last));
   };
@@ -90,7 +97,10 @@ function CustomInputView(props: Props): JSX.Element {
                       class="custom-kind-select"
                       value={field.kind}
                       aria-label={`Structure for ${field.name}: ${kindLabel}`}
-                      onChange={(event) => props.onKindChange(i, toFieldKind(event.currentTarget.value))}
+                      onChange={(event) => {
+                        const kind = toFieldKind(event.currentTarget.value);
+                        props.onDraft((draft) => setFieldKind(draft, i, kind));
+                      }}
                     >
                       <option value="auto">{autoKindLabel([field.detected])}</option>
                       <option value="none">{NONE_KIND_LABEL}</option>
@@ -109,7 +119,7 @@ function CustomInputView(props: Props): JSX.Element {
                     title={`Remove ${field.name}`}
                     aria-label={`Remove ${field.name}`}
                     onClick={() => {
-                      props.onRemoveField(i);
+                      props.onDraft((draft) => removeField(draft, i));
                       setFocusIndex(Math.max(0, i - 1));
                     }}
                   >
@@ -130,9 +140,14 @@ function CustomInputView(props: Props): JSX.Element {
                 spellcheck={false}
                 autocomplete="off"
                 autocapitalize="off"
-                onInput={(event) => props.onValueChange(i, event.currentTarget.value)}
+                onInput={(event) => {
+                  const value = event.currentTarget.value;
+                  props.onDraft((draft) => setFieldValue(draft, i, value));
+                }}
                 onKeyDown={onKeyDown}
                 onPaste={(event) => onPaste(i, event)}
+                aria-describedby={errorIdsFor(field.name, failures)}
+                aria-invalid={failures.some((failure) => failure.paramName === field.name)}
               />
             </div>
           );
@@ -143,7 +158,7 @@ function CustomInputView(props: Props): JSX.Element {
           type="button"
           class="custom-add"
           onClick={() => {
-            props.onAddField();
+            props.onDraft(addField);
             setFocusIndex(fields.length);
           }}
         >

@@ -1,6 +1,6 @@
 import type { GEdge, GNode, GraphModel, Links, NodeLinks, Pane, StructureKind } from "./types.js";
 
-export type NodeKind = "tree" | "list";
+export type NodeKind = "tree" | "list" | "nary";
 
 export interface SceneNode {
   id: string;
@@ -18,6 +18,7 @@ export interface SceneTopology {
 
 export interface SceneOptions {
   showTerminal: boolean;
+  showNullChildren: boolean;
 }
 
 export interface LooseEdge extends GEdge {
@@ -36,9 +37,10 @@ export function cellId(pane: string, r: number, c: number): string {
   return `${pane}${r}.${c}`;
 }
 
-function kindOf(kind: StructureKind): NodeKind | undefined {
+export function kindOf(kind: StructureKind): NodeKind | undefined {
   if (kind === "binary-tree") return "tree";
-  if (kind === "linked-list") return "list";
+  if (kind === "linked-list" || kind === "random-list") return "list";
+  if (kind === "nary-tree") return "nary";
   return undefined;
 }
 
@@ -63,6 +65,7 @@ export function initialTopology(panes: readonly Pane[]): SceneTopology {
 export function childrenOf(kind: NodeKind, links: NodeLinks | undefined): string[] {
   if (!links) return [];
   if (kind === "list") return links.next ? [links.next] : [];
+  if (kind === "nary") return links.children ?? [];
   const out: string[] = [];
   if (links.left) out.push(links.left);
   if (links.right) out.push(links.right);
@@ -80,7 +83,8 @@ export function layoutKeyOf(topology: SceneTopology): string {
     const node = topology.nodes[id]!;
     const links = topology.links[id] ?? {};
     const show = (target: string | undefined): string => (target && visible.has(target) ? target : "");
-    const edges = node.kind === "list" ? show(links.next) : `${show(links.left)},${show(links.right)}`;
+    const random = links.random ? `~${show(links.random)}` : "";
+    const edges = node.kind === "list" ? show(links.next) + random : node.kind === "nary" ? childrenOf("nary", links).map(show).join(",") : `${show(links.left)},${show(links.right)}`;
     parts.push(`${id}:${node.label}:${edges}`);
   }
   return parts.join("|");
@@ -101,6 +105,7 @@ interface Build {
   byDepth: Map<number, string[]>;
   titles: Map<string, string>;
   showTerminal: boolean;
+  showNullChildren: boolean;
   lastRowHead?: string;
 }
 
@@ -135,13 +140,19 @@ function addTitle(build: Build, head: string): string | undefined {
 
 function placeTree(build: Build, head: string): void {
   const { model, topology, visible, placed, slots, byDepth } = build;
+  const kind = topology.nodes[head]!.kind;
   addTitle(build, head);
+  const parents = new Map<string, string>();
+  const depths = new Map<string, number>();
+  const isAncestor = (id: string, of: string | undefined): boolean =>
+    of !== undefined && (of === id || isAncestor(id, parents.get(of)));
 
   const add = (id: string, depth: number): void => {
     const node = topology.nodes[id]!;
     model.nodes.push({ id, label: node.label, role: node.root ? "root" : "normal" });
     placed.add(id);
-    slots.set(id, { depth });
+    depths.set(id, depth);
+    if (kind === "tree") slots.set(id, { depth });
     levelAt(byDepth, depth).push(id);
   };
 
@@ -150,17 +161,20 @@ function placeTree(build: Build, head: string): void {
   let cursor = 0;
   while (cursor < queue.length) {
     const parentId = queue[cursor++]!;
-    const parent = slots.get(parentId)!;
+    const parent = slots.get(parentId);
     const links = topology.links[parentId] ?? {};
-    for (const side of ["left", "right"] as const) {
-      const childId = links[side];
-      if (!childId || !visible.has(childId) || topology.nodes[childId]?.kind !== "tree") continue;
+    const children: Array<[side: "left" | "right" | undefined, id: string | undefined]> = kind === "tree"
+      ? [["left", links.left], ["right", links.right]]
+      : childrenOf(kind, links).map((id) => [undefined, id]);
+    for (const [side, childId] of children) {
+      if (!childId || !visible.has(childId) || topology.nodes[childId]?.kind !== kind) continue;
       if (placed.has(childId)) {
-        model.edges.push({ from: parentId, to: childId, role: "cycle" });
+        model.edges.push(isAncestor(childId, parentId) ? { from: parentId, to: childId, role: "cycle" } : loose(parentId, childId));
         continue;
       }
-      parent[side] = childId;
-      add(childId, parent.depth + 1);
+      parents.set(childId, parentId);
+      if (parent && side) parent[side] = childId;
+      add(childId, depths.get(parentId)! + 1);
       queue.push(childId);
       model.edges.push({ from: parentId, to: childId, role: "normal" });
     }
@@ -200,6 +214,18 @@ function placeRow(build: Build, head: string): void {
   chainRow(build, head, row);
 }
 
+function addRandoms(build: Build): void {
+  const { model, topology, placed } = build;
+  for (const id of placed) {
+    const to = topology.links[id]?.random;
+    if (!to || !placed.has(to)) continue;
+    model.edges.push({ from: id, to, role: "random" });
+    const left = topology.links[id]?.next === to ? id : topology.links[to]?.next === id ? to : undefined;
+    const right = left === id ? to : id;
+    if (left && left !== right) model.edges.unshift({ ...loose(left, right), role: "spine" });
+  }
+}
+
 function chainRow(build: Build, head: string, row: string[]): void {
   build.model.ranks.push({ ids: row });
   if (build.lastRowHead) build.model.edges.push({ from: build.lastRowHead, to: head, role: "spine" });
@@ -217,7 +243,7 @@ function addScaffold(build: Build): void {
   const { model, slots, byDepth } = build;
   for (const [id, slot] of slots) {
     const { left, right } = slot;
-    if (!left && !right) continue;
+    if (!left && !right && !build.showNullChildren) continue;
     const level = levelAt(byDepth, slot.depth + 1);
     const spineId = `s_${id}`;
     model.nodes.push({ id: spineId, label: "", role: "spine" });
@@ -284,6 +310,7 @@ function sceneKind(topology: SceneTopology, visible: Set<string>, panes: readonl
   for (const id of visible) {
     const kind = topology.nodes[id]?.kind;
     if (kind === "tree") return "binary-tree";
+    if (kind === "nary") return "nary-tree";
     if (kind === "list") list = true;
   }
   if (list) return "linked-list";
@@ -291,8 +318,28 @@ function sceneKind(topology: SceneTopology, visible: Set<string>, panes: readonl
   return panes.find((pane) => pane.model.kind === "matrix") ? "matrix" : panes[0]?.model.kind ?? "binary-tree";
 }
 
+function placeGrid(build: Build, pane: Pane): void {
+  const id = gridNodeId(pane.id);
+  const node: GNode = { id, label: "", role: "normal", matrix: pane.model.matrix };
+  build.model.nodes.push(node);
+  titleFor(build, pane.id, id);
+}
+
+function placeGraph(build: Build, pane: Pane): void {
+  const { model } = build;
+  model.nodes.push(...pane.model.nodes.map((node) => ({ ...node })));
+  model.edges.push(...pane.model.edges.map((edge) => ({ ...edge })));
+  const [first, ...rest] = pane.model.nodes;
+  const title = first ? titleFor(build, pane.id, first.id) : undefined;
+  if (!title || model.engine) return;
+  const targets = new Set(pane.model.edges.map((edge) => edge.to));
+  for (const node of rest) {
+    if (!targets.has(node.id)) model.edges.push({ from: title, to: node.id, role: "spine" });
+  }
+}
+
 function isEmptyPane(pane: Pane): boolean {
-  if (pane.model.kind === "matrix") return !pane.model.matrix || pane.model.matrix.rows.length === 0;
+  if (pane.model.kind === "matrix") return !pane.model.matrix || pane.model.matrix.rows.every((row) => row.length === 0);
   if (pane.model.kind === "graph") return pane.model.nodes.length === 0;
   return !pane.model.nodes.some((node) => node.role === "root" || node.role === "normal");
 }
@@ -319,6 +366,7 @@ export function sceneModel(
     byDepth: new Map(),
     titles: new Map(),
     showTerminal: options.showTerminal,
+    showNullChildren: options.showNullChildren,
   };
 
   const incoming = new Set<string>();
@@ -347,7 +395,7 @@ export function sceneModel(
 
   const place = (id: string): void => {
     if (build.placed.has(id)) return;
-    if (topology.nodes[id]!.kind === "tree") placeTree(build, id);
+    if (topology.nodes[id]!.kind !== "list") placeTree(build, id);
     else placeRow(build, id);
   };
   const emptyRows = empties.filter((pane) => components >= 2 && pane.model.kind === "linked-list").map((pane) => pane.id);
@@ -358,23 +406,15 @@ export function sceneModel(
   }
   for (const id of visible) place(id);
   emptyRows.forEach(placeEmptyRow);
+  addRandoms(build);
   addScaffold(build);
-
-  for (const pane of grids) {
-    const id = gridNodeId(pane.id);
-    const node: GNode = { id, label: "", role: "normal", matrix: pane.model.matrix };
-    model.nodes.push(node);
-    titleFor(build, pane.id, id);
-  }
 
   if (graphs.length > 0 && visible.size === 0 && grids.length === 0 && graphs.every((pane) => !pane.model.directed)) {
     model.engine = "neato";
   }
-  for (const pane of graphs) {
-    model.nodes.push(...pane.model.nodes.map((node) => ({ ...node })));
-    model.edges.push(...pane.model.edges.map((edge) => ({ ...edge })));
-    const first = pane.model.nodes[0];
-    if (first) titleFor(build, pane.id, first.id);
+  for (const pane of panes) {
+    if (grids.includes(pane)) placeGrid(build, pane);
+    else if (graphs.includes(pane)) placeGraph(build, pane);
   }
 
   if (components >= 2) {

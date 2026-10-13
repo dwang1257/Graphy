@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { parseGraph } from "./parse/graph.js";
+import { parseLinkedLists } from "./parse/linkedList.js";
+import { parseRandomList } from "./parse/randomList.js";
 import { buildTrace, EMPTY_TRACE, MAX_TRACE_FRAMES, parseAutoLine } from "./trace.js";
 import { TRACE_SENTINEL } from "./traceWire.js";
 import type { GraphModel, Links, Pane } from "./types.js";
@@ -124,6 +126,20 @@ describe("buildTrace", () => {
     expect(trace.frames[2]).toMatchObject({ current: "a2", pointers: { q: "a2" } });
   });
 
+  it("marks the edge from the previously moved pointer to the one that just moved", () => {
+    const trace = buildTrace(auto("@s=0", "@u=1", "@v=2", "@v=0", "@v=-", "@u=2"), [tree()]);
+    expect(trace.frames.map((frame) => frame.edge)).toEqual([
+      undefined, undefined, ["a0", "a1"], ["a1", "a2"], ["a1", "a0"], undefined, undefined,
+    ]);
+  });
+
+  it("does not draw an edge from the last mover when the previous source moves", () => {
+    const trace = buildTrace(auto("@node=0", "@nei=1", "@nei=2", "@node=1", "@nei=0"), [tree()]);
+    expect(trace.frames.map((frame) => frame.edge)).toEqual([
+      undefined, undefined, ["a0", "a1"], ["a0", "a2"], undefined, ["a1", "a0"],
+    ]);
+  });
+
   it("applies value writes as label overrides without changing the layout", () => {
     const trace = buildTrace(auto("1=7,2=2"), [tree()]);
     const last = trace.frames.at(-1)!;
@@ -149,10 +165,20 @@ describe("buildTrace", () => {
     expect(trace.frames[2]!.topology.links.a2).toEqual({ left: "a1" });
   });
 
-  it("uses > as next for list nodes and ignores <", () => {
-    const trace = buildTrace(auto("1>0", "2<0"), [list()]);
-    expect(trace.frames).toHaveLength(2);
+  it("uses > as next and < as random for list nodes", () => {
+    const trace = buildTrace(auto("1>0", "2<0", "2<2", "2<-"), [list()]);
+    expect(trace.frames).toHaveLength(5);
     expect(trace.frames[1]!.topology.links.a1).toEqual({ next: "a0" });
+    expect(trace.frames[2]!.topology.links.a2).toEqual({ random: "a0" });
+    expect(trace.frames[3]!.topology.links.a2).toEqual({ random: "a2" });
+    expect(trace.frames[4]!.topology.links.a2).toEqual({});
+    expect(trace.frames[2]!.layoutKey).not.toBe(trace.frames[1]!.layoutKey);
+  });
+
+  it("binds list arguments to random pointer list panes", () => {
+    const pane: Pane = { id: "b", title: "head", model: parseRandomList([[1, null], [2, 0]], "head", "b") };
+    const last = buildTrace(`${S}0 :l=head=1|2 0<1`, [pane]).frames.at(-1)!;
+    expect(last.topology.links.b0).toEqual({ next: "b1", random: "b1" });
   });
 
   it("dims nodes the returned node cannot reach", () => {
@@ -216,6 +242,47 @@ describe("buildTrace", () => {
     const trace = buildTrace("#graphy visit 0,1", [tree(), grid]);
     expect(trace.frames.at(-1)!.visited).toEqual(["b0.1"]);
   });
+
+  it("still reads manual lines when user output contains the sentinel", () => {
+    expect(buildTrace(`x${S}y\n#graphy visit 2`, [tree()]).frames.at(-1)!.visited).toEqual(["a1"]);
+  });
+
+  it("reads manual cell refs written as r, c or r.c and with a grid id", () => {
+    const second: Pane = { ...grid, id: "c" };
+    for (const text of ["#graphy visit 0, 1", "#graphy visit 0 , 1", "#graphy visit 0.1", "#graphy visit b0,1", "#graphy visit b0.1"]) {
+      expect(buildTrace(text, [tree(), grid, second]).frames.at(-1)!.visited).toEqual(["b0.1"]);
+    }
+    expect(buildTrace("#graphy visit c0, 1 c0.0", [tree(), grid, second]).frames.at(-1)!.visited).toEqual(["c0.1", "c0.0"]);
+  });
+
+  it("keeps every manual ref on a long line", () => {
+    const trace = buildTrace(`#graphy current ${Array.from({ length: 150 }, (_, i) => (i % 2 ? "4" : "2")).join(" ")}`, [tree()]);
+    expect(trace.frames).toHaveLength(151);
+  });
+
+  it("needs the # before graphy", () => {
+    expect(buildTrace("graphy walk 2\nGraphy visit 4", [tree()])).toBe(EMPTY_TRACE);
+  });
+
+  it("prefers a node whose label matches over an id-like guess", () => {
+    const strings: Pane = {
+      id: "a",
+      title: "head",
+      model: {
+        kind: "linked-list",
+        directed: true,
+        nodes: [
+          { id: "a0", label: "a1", role: "root" },
+          { id: "a1", label: "n2", role: "normal" },
+          { id: "a2", label: "b2", role: "normal" },
+        ],
+        edges: [],
+        ranks: [],
+        links: { a0: { next: "a1" }, a1: { next: "a2" }, a2: {} },
+      },
+    };
+    expect(buildTrace("#graphy walk a1 n2 a2", [strings]).frames.map((frame) => frame.current)).toEqual([undefined, "a0", "a1", "a2"]);
+  });
 });
 
 describe("graph traces", () => {
@@ -243,5 +310,91 @@ describe("graph traces", () => {
     expect(third!.notes.indeg).toEqual({ b0: "0", b1: "0" });
     expect(first!.notes.indeg).toEqual({ b0: "0", b1: "1" });
     expect(fourth!.notes.indeg).toEqual({ b0: "0" });
+  });
+});
+
+describe("unvisit and current-cell removal", () => {
+  it("parses unvisit ops for nodes, cells and graph labels", () => {
+    expect(parseAutoLine(auto("-0,-b1.2,-$x,-"))).toEqual([[{ t: "unvisit", ref: "a0" }, { t: "unvisit", ref: "b1.2" }, { t: "unvisit", ref: "$x" }]]);
+  });
+
+  it("clears visited nodes and cells on unvisit", () => {
+    const trace = buildTrace(auto("0,1", "-0", "-0", "b0.0", "-b0.0"), [tree(), grid]);
+    expect(trace.frames.map((frame) => frame.visited)).toEqual([[], ["a0", "a1"], ["a1"], ["a1", "b0.0"], ["a1"]]);
+  });
+
+  it("drops the current cell when the pointer on it is removed", () => {
+    const trace = buildTrace(auto("@r:c=b0.0", "@r:c=-"), [grid]);
+    expect(trace.frames[1]!.current).toBe("b0.0");
+    expect(trace.frames[2]!.current).toBeUndefined();
+  });
+
+  it("keeps the current node while another pointer still points at it", () => {
+    const trace = buildTrace(auto("@prev=1,@curr=1", "@curr=-"), [list()]);
+    expect(trace.frames.at(-1)).toMatchObject({ current: "a1", pointers: { prev: "a1" } });
+  });
+});
+
+describe("tracer argument binding", () => {
+  const lists = (...rows: Array<[string, string, number[]]>): Pane[] =>
+    rows.map(([id, title, values]) => ({ id, title, model: parseLinkedLists([values], { title }, id) }));
+
+  it("parses argument declarations with and without labels", () => {
+    expect(parseAutoLine(auto(":l=headA=4|1|8,:tb=root", "0"))[0]).toEqual([
+      { t: "arg", kind: "list", pane: "a", name: "headA", labels: ["4", "1", "8"] },
+      { t: "arg", kind: "tree", pane: "b", name: "root", labels: null },
+    ]);
+  });
+
+  it("maps arguments onto the panes whose labels they match", () => {
+    const panes = lists(["b", "listA", [4, 1, 8, 4, 5]], ["c", "listB", [5, 6, 1, 8, 4, 5]]);
+    const trace = buildTrace(auto(":l=headA=4|1|8|4|5,:lb=headB=5|6|1", "@headB=b0,@headA=0", "@headB=b2", "@headB=2", "^2"), panes);
+    expect(trace.frames[1]).toMatchObject({ current: "b0", pointers: { headA: "b0", headB: "c0" } });
+    expect(trace.frames[2]!.pointers.headB).toBe("c2");
+    const last = trace.frames.at(-1)!;
+    expect(last.current).toBe("b2");
+    expect(last.dimmed).not.toContain("b2");
+  });
+
+  it("offsets a node passed from the middle of the testcase list", () => {
+    const trace = buildTrace(auto(":l=node=5|1|9", "@node=0", "0=1,0>2,!1"), lists(["a", "head", [4, 5, 1, 9]]));
+    const last = trace.frames.at(-1)!;
+    expect(last.pointers.node).toBe("a1");
+    expect(last.labels.a1).toBe("1");
+    expect(last.topology.links.a1).toEqual({ next: "a3" });
+    expect([...last.topology.deleted]).toEqual(["a2"]);
+  });
+
+  it("prefers a pane with the same name and keeps positions without declarations", () => {
+    const panes = lists(["a", "list1", [1, 2]], ["b", "list2", [1, 2]]);
+    expect(buildTrace(auto(":l=list2=1|2,:lb=list1=1|2", "@list2=0"), panes).frames.at(-1)!.pointers.list2).toBe("b0");
+    expect(buildTrace(auto("@list2=b0"), panes).frames.at(-1)!.pointers.list2).toBe("b0");
+  });
+  it("drops refs for declared arguments that did not bind", () => {
+    const panes = lists(["a", "l1", [1, 2]], ["b", "l2", [3, 4]]);
+    const last = buildTrace(auto(":l=l1=9|9,:lb=l2=1|2", "@x=0", "@y=b0"), panes).frames.at(-1)!;
+    expect(last.pointers).toEqual({ y: "a0" });
+  });
+});
+
+describe("subtree revival", () => {
+  it("revives the whole subtree a link reattaches", () => {
+    const trace = buildTrace(auto("+tz0=4", "+tz1=2,z1<z0", "!z0,!z1", "+tz2=1,z2<z1"), [tree()]);
+    expect([...trace.frames.at(-1)!.topology.deleted]).toEqual([]);
+  });
+
+  it("replays a builder that allocates every node without any input pane", () => {
+    const trace = buildTrace(auto("+tz0=3", "+tz1=9,z0<z1", "^z0"), []);
+    const last = trace.frames.at(-1)!;
+    expect(trace.frames).toHaveLength(4);
+    expect(last.topology.links.z0).toEqual({ left: "z1" });
+    expect(last).toMatchObject({ current: "z0", dimmed: [] });
+  });
+
+  it("revives the returned subtree and ignores unknown result refs", () => {
+    const revived = buildTrace(auto("+tz0=4", "+tz1=2,z0<z1", "!z0,!z1", "^z0"), [tree()]).frames.at(-1)!;
+    expect([...revived.topology.deleted]).toEqual([]);
+    expect(revived.dimmed).toEqual(["a0", "a1", "a2"]);
+    expect(buildTrace(auto("@root=0", "^b5"), [tree()]).frames.at(-1)!.dimmed).toEqual([]);
   });
 });

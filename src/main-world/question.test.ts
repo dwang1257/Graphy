@@ -7,6 +7,7 @@ import {
   parseMetaData,
   parseQuestion,
   questionFromGraphql,
+  snapshotParams,
   questionFromNextData,
   splitDataInput,
 } from "./question.js";
@@ -19,8 +20,57 @@ describe("parseMetaData", () => {
     }))).toEqual({ lineCount: 1, params: [{ name: "grid", type: "character[][]" }] });
   });
 
-  it("uses two lines per case and no params for system design problems", () => {
-    expect(parseMetaData(JSON.stringify({ classname: "MinStack", systemdesign: true }))).toEqual({ lineCount: 2 });
+  it("marks system design inputs as opaque so no shape is guessed", () => {
+    const opaque = { lineCount: 2, params: [{ name: "operations", type: "opaque" }, { name: "arguments", type: "opaque" }] };
+    expect(parseMetaData(JSON.stringify({ classname: "MinStack", systemdesign: true }))).toEqual(opaque);
+    expect(parseMetaData(JSON.stringify({
+      classname: "LRUCache",
+      systemdesign: true,
+      params: [{ name: "inputs", type: "integer[]" }, { name: "inputs", type: "integer[]" }],
+    }))).toEqual(opaque);
+  });
+
+  it("marks database, shell and Pandas inputs as opaque", () => {
+    expect(parseMetaData(JSON.stringify({ mysql: [], database: true, manual: true }))).toEqual({
+      lineCount: null,
+      params: [{ name: "input", type: "opaque" }],
+    });
+    expect(parseMetaData(JSON.stringify({ shell: true, manual: true }))).toEqual({
+      lineCount: null,
+      params: [{ name: "input", type: "opaque" }],
+    });
+    expect(parseMetaData(JSON.stringify({
+      name: "create_a_dataframe",
+      params: [{ name: "student_data", type: "list<list<integer>>" }],
+      data: true,
+      manual: true,
+    }))).toEqual({ lineCount: 1, params: [{ name: "student_data", type: "opaque" }] });
+  });
+
+  it("marks manual params when the judge uses a custom node type", () => {
+    expect(parseMetaData(JSON.stringify({
+      name: "cloneGraph",
+      params: [{ name: "edges", type: "integer[][]" }],
+      manual: true,
+      typescriptCustomType: "class _Node {\n    val: number\n    neighbors: _Node[]\n}",
+    }))).toEqual({ lineCount: 1, params: [{ name: "edges", type: "integer[][]" }], manual: true });
+  });
+
+  it("flags manual params as N-ary trees when the custom node type has children", () => {
+    expect(parseMetaData(JSON.stringify({
+      name: "levelOrder",
+      params: [{ name: "root", type: "integer" }],
+      manual: true,
+      typescriptCustomType: "class _Node {\n    val: number\n    children: _Node[]\n}\n",
+    }))).toEqual({ lineCount: 1, params: [{ name: "root", type: "integer", nary: true }] });
+  });
+
+  it("keeps manual metadata params that describe the testcase lines", () => {
+    expect(parseMetaData(JSON.stringify({
+      name: "hasCycle",
+      params: [{ name: "head", type: "ListNode" }, { name: "pos", type: "integer" }],
+      manual: true,
+    }))).toEqual({ lineCount: 2, params: [{ name: "head", type: "ListNode" }, { name: "pos", type: "integer" }] });
   });
 
   it.each([
@@ -130,5 +180,26 @@ describe("splitDataInput", () => {
   it("falls back to one case when the count is unknown or does not divide", () => {
     expect(splitDataInput("[1]\n2\n3", 2)).toEqual(["[1]\n2\n3"]);
     expect(splitDataInput("[1]\n2", null)).toEqual(["[1]\n2"]);
+  });
+});
+
+describe("snapshotParams", () => {
+  const PY_1650 = "class Solution:\n    def lowestCommonAncestor(self, p: 'Node', q: 'Node') -> 'Node':\n        ";
+  const PY_133 = "class Solution:\n    def cloneGraph(self, node: Optional['Node']) -> Optional['Node']:\n        ";
+  const meta1650 = { lineCount: 3, manual: true, params: [{ name: "root", type: "integer[]" }, { name: "p", type: "integer" }, { name: "q", type: "integer" }] };
+  const meta133 = { lineCount: 1, manual: true, params: [{ name: "edges", type: "integer[][]" }] };
+
+  it("keeps manual params when the code signature does not cover every testcase line", () => {
+    expect(snapshotParams(meta1650, PY_1650, "python3")).toEqual(meta1650.params);
+  });
+
+  it("defers to the code signature when it matches the testcase lines", () => {
+    expect(snapshotParams(meta133, PY_133, "python3")).toBeUndefined();
+    expect(snapshotParams(meta133, "", "python3")).toBeUndefined();
+  });
+
+  it("keeps regular params regardless of the code", () => {
+    const meta = { lineCount: 1, params: [{ name: "grid", type: "character[][]" }] };
+    expect(snapshotParams(meta, PY_133, "python3")).toEqual(meta.params);
   });
 });

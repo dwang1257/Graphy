@@ -1,12 +1,13 @@
 export const TRACE_SENTINEL = "\u{E000}";
 export const PYTHON_SENTINEL = "\\ue000";
 
-const TRACE_TAIL = /\u{E000}[^\n]*\n?/gu;
+const TRACE_TAIL = /\u{E000}\d+ [^\u{E000}\n]*(?:\n|$)/gu;
+const TRACE_LINE = /\u{E000}\d+ [^\u{E000}]*$/u;
 
 export function traceLines(text: string): string[] {
   return text.split("\n").flatMap((line) => {
-    const at = line.indexOf(TRACE_SENTINEL);
-    return at < 0 ? [] : [line.slice(at).replace(/\r$/, "")];
+    const match = TRACE_LINE.exec(line.replace(/\r$/, ""));
+    return match ? [match[0]] : [];
   });
 }
 
@@ -30,4 +31,12 @@ export function stripCheckBody(body: Record<string, unknown>): Record<string, un
   if (Array.isArray(body.std_output_list)) cleaned.std_output_list = stripList(body.std_output_list, false);
   if (typeof body.std_output === "string") cleaned.std_output = strip(body.std_output);
   return JSON.stringify(cleaned) === JSON.stringify(body) ? null : cleaned;
+}
+
+export function capTraceText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max - 2);
+  const trace = TRACE_LINE.exec(head.slice(head.lastIndexOf("\n") + 1))?.[0];
+  if (trace === undefined) return head;
+  return `${head.slice(0, head.length - trace.length + trace.lastIndexOf(" "))} ~`;
 }

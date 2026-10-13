@@ -26,17 +26,32 @@ function cellPointerNames(frames: readonly TraceFrame[]): string[] {
   return [...names];
 }
 
-function hasNotes(frames: readonly TraceFrame[]): boolean {
-  return frames.some((frame) => frame.note !== undefined);
+function firstNote(frames: readonly TraceFrame[]): string | undefined {
+  return frames.find((frame) => frame.note !== undefined)?.note;
 }
 
-function TraceWatch({ names, notes, frame }: { names: readonly string[]; notes: boolean; frame: TraceFrame }): JSX.Element {
+type Shortcut = "toggle" | "back" | "forward";
+
+function playbackShortcut(event: KeyboardEvent): Shortcut | null {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return null;
+  const target = event.target instanceof window.Element ? event.target : null;
+  const page = !target || target === target.ownerDocument.body || target === target.ownerDocument.documentElement;
+  const scrub = target?.matches(".trace-scrub") ?? false;
+  if (event.key === " ") return (page || scrub) && !event.repeat ? "toggle" : null;
+  const bar = page || (!scrub && target?.closest(".trace-playback") != null);
+  if (!bar) return null;
+  if (event.key === "ArrowLeft") return "back";
+  if (event.key === "ArrowRight") return "forward";
+  return null;
+}
+
+function TraceWatch({ names, note, frame }: { names: readonly string[]; note: string | undefined; frame: TraceFrame }): JSX.Element {
   return (
     <div class="trace-watch" role="group" aria-label="Trace values">
-      {notes && (
+      {note !== undefined && (
         <span class="trace-watch-item" data-state={frame.note === undefined ? "gone" : "note"}>
-          <span class="trace-watch-name trace-watch-note">{frame.note ?? "values"}</span>
-          <span class="trace-watch-value">beside nodes</span>
+          <span class="trace-watch-name trace-watch-note">{frame.note ?? note}</span>
+          <span class="trace-watch-value">{frame.note === undefined ? "–" : "beside nodes"}</span>
         </span>
       )}
       {names.map((name) => {
@@ -46,7 +61,7 @@ function TraceWatch({ names, notes, frame }: { names: readonly string[]; notes: 
         return (
           <span key={name} class="trace-watch-item" data-state={state}>
             <span class="trace-watch-swatch" aria-hidden="true" />
-            <span class="trace-watch-name">{name}</span>
+            <span class="trace-watch-name" title={name}>{name}</span>
             <span class="trace-watch-value">{row === undefined ? "–" : `(${row}, ${col})`}</span>
           </span>
         );
@@ -80,26 +95,50 @@ function TracePlaybackView({
   }, [playing, frames.length, onIndexChange, onPlayingChange]);
 
   const watched = useMemo(() => cellPointerNames(frames), [frames]);
-  const noted = useMemo(() => hasNotes(frames), [frames]);
+  const note = useMemo(() => firstNote(frames), [frames]);
+
+  const at = Math.min(index, frames.length - 1);
+  const last = frames.length - 1;
+
+  const togglePlaying = (): void => {
+    if (!playing && at >= last) onIndexChange(0);
+    onPlayingChange(!playing);
+  };
+
+  const step = (delta: number): void => {
+    const next = Math.max(0, Math.min(last, Math.min(indexRef.current, last) + delta));
+    indexRef.current = next;
+    onPlayingChange(false);
+    onIndexChange(next);
+  };
+
+  useEffect(() => {
+    if (frames.length === 0) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const shortcut = playbackShortcut(event);
+      if (!shortcut) return;
+      event.preventDefault();
+      if (shortcut === "toggle") togglePlaying();
+      else step(shortcut === "back" ? -1 : 1);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [at, playing, frames.length, onIndexChange, onPlayingChange]);
 
   if (frames.length === 0) return null;
 
-  const at = Math.min(index, frames.length - 1);
   const frame = frames[at]!;
 
   return (
     <>
-      {(watched.length > 0 || noted) && <TraceWatch names={watched} notes={noted} frame={frame} />}
+      {(watched.length > 0 || note !== undefined) && <TraceWatch names={watched} note={note} frame={frame} />}
       <div class="trace-playback" role="group" aria-label="Execution trace">
         <button
           type="button"
           class="trace-btn"
           aria-label={playing ? "Pause" : "Play"}
           title={playing ? "Pause" : "Play"}
-          onClick={() => {
-            if (!playing && at >= frames.length - 1) onIndexChange(0);
-            onPlayingChange(!playing);
-          }}
+          onClick={togglePlaying}
         >
           {playing ? <PauseIcon /> : <PlayIcon />}
         </button>
@@ -108,11 +147,8 @@ function TracePlaybackView({
           class="trace-btn"
           aria-label="Previous step"
           title="Previous step"
-          disabled={at <= 0}
-          onClick={() => {
-            onPlayingChange(false);
-            onIndexChange(Math.max(0, at - 1));
-          }}
+          aria-disabled={at <= 0}
+          onClick={() => step(-1)}
         >
           <StepBackIcon />
         </button>
@@ -121,11 +157,8 @@ function TracePlaybackView({
           class="trace-btn"
           aria-label="Next step"
           title="Next step"
-          disabled={at >= frames.length - 1}
-          onClick={() => {
-            onPlayingChange(false);
-            onIndexChange(Math.min(frames.length - 1, at + 1));
-          }}
+          aria-disabled={at >= last}
+          onClick={() => step(1)}
         >
           <StepForwardIcon />
         </button>
@@ -133,9 +166,11 @@ function TracePlaybackView({
           class="trace-scrub"
           type="range"
           min={0}
-          max={frames.length - 1}
+          max={last}
           value={at}
+          style={`--fill: ${last > 0 ? at / last : 0}`}
           aria-label="Trace step"
+          aria-valuetext={`Step ${at + 1} of ${frames.length}`}
           onInput={(event) => {
             onPlayingChange(false);
             onIndexChange(Number(event.currentTarget.value));

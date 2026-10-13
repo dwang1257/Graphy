@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_SETTINGS, type Settings } from "./schema.js";
+import { withLibrary } from "./library.js";
+import { DEFAULT_SETTINGS, EMPTY_LIBRARY, type Settings } from "./schema.js";
 
 const storage = () => import("./storage.js");
 
@@ -12,18 +13,28 @@ const IMAGES = {
   dark: { backgroundImage: "data:image/png;base64,dark-bg", nodeBackgroundImage: "data:image/png;base64,dark-node" },
 };
 
+const STORED_IMAGES = {
+  library: {
+    backgroundImage: [IMAGES.light.backgroundImage, IMAGES.dark.backgroundImage],
+    nodeBackgroundImage: [IMAGES.light.nodeBackgroundImage, IMAGES.dark.nodeBackgroundImage],
+  },
+  light: { backgroundImage: 0, nodeBackgroundImage: 0 },
+  dark: { backgroundImage: 1, nodeBackgroundImage: 1 },
+};
+
 function settingsWithImages(overrides: Partial<Settings> = {}): Settings {
-  return {
+  return withLibrary({
     ...DEFAULT_SETTINGS,
     ...overrides,
     light: { ...DEFAULT_SETTINGS.light, ...IMAGES.light, ...(overrides.light ?? {}) },
     dark: { ...DEFAULT_SETTINGS.dark, ...IMAGES.dark, ...(overrides.dark ?? {}) },
-  };
+  });
 }
 
-function compactOf(settings: Settings): Settings {
+function compactOf(settings: Settings): Omit<Settings, "library"> {
+  const { library: _library, ...style } = settings;
   return {
-    ...settings,
+    ...style,
     light: { ...settings.light, backgroundImage: null, nodeBackgroundImage: null },
     dark: { ...settings.dark, backgroundImage: null, nodeBackgroundImage: null },
   };
@@ -97,7 +108,64 @@ describe("saveSettings", () => {
     expect(syncBag.mode).toBe("light");
     expect(syncBag.light.nodeFill).toBe("#ff00aa");
     expect(syncBag.light.backgroundImage).toBeNull();
-    expect(localStore[IMAGES_KEY]).toEqual(IMAGES);
+    expect(localStore[IMAGES_KEY]).toEqual(STORED_IMAGES);
+  });
+
+  it("stores each image once and points the themes at their recents", async () => {
+    const { localStore } = installChromeMock();
+    const shared = "data:image/png;base64,shared";
+    const { saveSettings } = await storage();
+
+    await saveSettings(withLibrary({
+      ...DEFAULT_SETTINGS,
+      light: { ...DEFAULT_SETTINGS.light, backgroundImage: shared },
+      dark: { ...DEFAULT_SETTINGS.dark, backgroundImage: shared },
+      library: { ...EMPTY_LIBRARY, backgroundImage: ["data:image/png;base64,older", shared] },
+    }));
+
+    expect(localStore[IMAGES_KEY]).toEqual({
+      library: { backgroundImage: ["data:image/png;base64,older", shared], nodeBackgroundImage: [] },
+      light: { backgroundImage: 1, nodeBackgroundImage: null },
+      dark: { backgroundImage: 1, nodeBackgroundImage: null },
+    });
+  });
+
+  it("moves images saved before recents existed into the recents library", async () => {
+    const { localStore } = installChromeMock();
+    localStore[IMAGES_KEY] = IMAGES;
+    const { loadSettings, saveSettings } = await storage();
+
+    const loaded = await loadSettings();
+    expect(loaded.dark.nodeBackgroundImage).toBe(IMAGES.dark.nodeBackgroundImage);
+    expect(loaded.library).toEqual(STORED_IMAGES.library);
+
+    await saveSettings(loaded);
+    expect(localStore[IMAGES_KEY]).toEqual(STORED_IMAGES);
+  });
+
+  it("loads an old payload with retired keys and drops them on the next save", async () => {
+    const { syncStore } = installChromeMock();
+    syncStore[SYNC_KEY] = {
+      mode: "dark",
+      light: { background: "#ffffff", nodeFill: "#eef2ff", nodeStroke: "#4f46e5", rootFill: "#4f46e5", cellText: "#1e293b" },
+      dark: { edgeColor: "#94a3b8", edgeText: "#cbd5e1", gutterText: "#6b7280" },
+      layout: { nodeShape: "square", splines: "ortho", rankdir: "LR", fontFamily: "Outfit", fontSize: 13, penWidth: 2, nodeSep: 1, rankSep: 1, nodeSize: 1.5 },
+      meta: { writer: "old", rev: 3 },
+    };
+    const { loadSettings, saveSettings } = await storage();
+
+    const loaded = await loadSettings();
+    expect(loaded).toEqual({
+      mode: "dark",
+      light: { ...DEFAULT_SETTINGS.light, background: "#ffffff", nodeFill: "#eef2ff" },
+      dark: { ...DEFAULT_SETTINGS.dark, edgeColor: "#94a3b8" },
+      layout: { ...DEFAULT_SETTINGS.layout, nodeShape: "square" },
+      library: EMPTY_LIBRARY,
+    });
+
+    await saveSettings({ ...loaded, mode: "light" });
+    const { meta: _meta, ...saved } = syncStore[SYNC_KEY] as Settings & { meta: unknown };
+    expect(saved).toEqual({ ...compactOf(loaded), mode: "light" });
   });
 
   it("still writes compact style to sync when local.set rejects", async () => {
@@ -110,7 +178,7 @@ describe("saveSettings", () => {
   it("does not rewrite unchanged images when only style changes", async () => {
     const { syncStore, localStore, local } = installChromeMock();
     syncStore[SYNC_KEY] = compactOf(settingsWithImages());
-    localStore[IMAGES_KEY] = IMAGES;
+    localStore[IMAGES_KEY] = STORED_IMAGES;
     const { loadSettings, saveSettings } = await storage();
 
     const loaded = await loadSettings();
@@ -128,7 +196,7 @@ describe("saveSettings", () => {
     const loaded = await loadSettings();
     const next = { ...loaded, dark: { ...loaded.dark, backgroundImage: "data:image/webp;base64,new" } };
     await saveSettings(next);
-    await saveSettings({ ...next, autoOpen: true });
+    await saveSettings({ ...next, mode: "dark" });
 
     expect(local.set).toHaveBeenCalledTimes(1);
     expect((localStore[IMAGES_KEY] as typeof IMAGES).dark.backgroundImage).toBe("data:image/webp;base64,new");
@@ -242,22 +310,67 @@ describe("onSettingsChanged", () => {
   });
 });
 
-describe("loadAutoOpen", () => {
-  it("reads only the synced bag", async () => {
-    const { syncStore, localStore, local } = installChromeMock();
-    syncStore[SYNC_KEY] = { ...compactOf(settingsWithImages()), autoOpen: true };
-    localStore[IMAGES_KEY] = IMAGES;
-    const { loadAutoOpen } = await storage();
+describe("readPanelState", () => {
+  it("is null until the panel state is first saved", async () => {
+    installChromeMock();
+    const { readPanelState, savePanelState, DEFAULT_PANEL } = await storage();
 
-    await expect(loadAutoOpen()).resolves.toBe(true);
+    await expect(readPanelState()).resolves.toBeNull();
+    await savePanelState({ ...DEFAULT_PANEL, open: true });
+    await expect(readPanelState()).resolves.toEqual({ ...DEFAULT_PANEL, open: true });
+  });
+
+  it("places a panel saved with top-left coordinates back at the bottom left", async () => {
+    const { localStore } = installChromeMock();
+    localStore["graphy.panel"] = { x: 700, y: 250, width: 500, height: 400, open: true, shrunk: false };
+    const { readPanelState, DEFAULT_PANEL } = await storage();
+
+    await expect(readPanelState()).resolves.toEqual({
+      ...DEFAULT_PANEL,
+      width: 500,
+      height: 400,
+      open: true,
+    });
+  });
+
+  it("assumes a saved state when local storage is unavailable", async () => {
+    vi.stubGlobal("chrome", { storage: { local: { get: () => Promise.reject(new Error("gone")) } } });
+    const { readPanelState, DEFAULT_PANEL } = await storage();
+
+    await expect(readPanelState()).resolves.toEqual(DEFAULT_PANEL);
+  });
+});
+
+describe("readThemeMode", () => {
+  it("reads the saved mode from sync without touching local storage", async () => {
+    const { syncStore, local } = installChromeMock();
+    syncStore[SYNC_KEY] = { ...compactOf(DEFAULT_SETTINGS), mode: "dark" };
+    const { readThemeMode } = await storage();
+
+    await expect(readThemeMode()).resolves.toBe("dark");
     expect(local.get).not.toHaveBeenCalled();
   });
 
-  it("falls back to the default when sync is unavailable", async () => {
-    vi.stubGlobal("chrome", { storage: { sync: { get: () => Promise.reject(new Error("gone")) } } });
-    const { loadAutoOpen } = await storage();
+  it("is auto when nothing is saved", async () => {
+    installChromeMock();
+    const { readThemeMode } = await storage();
 
-    await expect(loadAutoOpen()).resolves.toBe(DEFAULT_SETTINGS.autoOpen);
+    await expect(readThemeMode()).resolves.toBe("auto");
+  });
+
+  it("is auto when the saved mode is invalid", async () => {
+    const { syncStore } = installChromeMock();
+    syncStore[SYNC_KEY] = { mode: "sepia" };
+    const { readThemeMode } = await storage();
+
+    await expect(readThemeMode()).resolves.toBe("auto");
+  });
+
+  it("is auto when sync storage is unavailable", async () => {
+    vi.stubGlobal("chrome", { storage: { sync: { get: () => Promise.reject(new Error("gone")) } } });
+    const { readThemeMode } = await storage();
+
+    await expect(readThemeMode()).resolves.toBe("auto");
   });
 });
 
@@ -285,6 +398,7 @@ describe("loadSettings", () => {
     const { loadSettings } = await storage();
     const loaded = await loadSettings();
     expect(loaded.light.backgroundImage).toBe("data:image/png;base64,legacy");
+    expect(loaded.library.backgroundImage).toEqual(["data:image/png;base64,legacy"]);
   });
 });
 

@@ -1,10 +1,12 @@
+import { PANE_IDS } from "../types.js";
+
 export type LCValue = string | number | boolean | null | LCValue[];
 
 export const MAX_INPUT_LENGTH = 256 * 1024;
-export const MAX_INPUT_VALUES = 64;
+export const MAX_INPUT_VALUES = PANE_IDS.length;
 export const MAX_VALUE_LENGTH = 64 * 1024;
 export const MAX_VALUE_DEPTH = 128;
-export const MAX_VALUE_ITEMS = 10_000;
+export const MAX_VALUE_ITEMS = 50_000;
 
 const TRAILING_CLOSE = /[\]}]/;
 
@@ -95,9 +97,14 @@ function normalizeLiteral(raw: string): string {
   return result;
 }
 
+function keepBigInteger(_key: string, value: unknown, context?: { source?: string }): unknown {
+  const source = context?.source;
+  return typeof value === "number" && !Number.isSafeInteger(value) && source && /^-?\d+$/.test(source) ? source : value;
+}
+
 function parseJson(text: string): { value: unknown } | undefined {
   try {
-    return { value: JSON.parse(text) };
+    return { value: JSON.parse(text, keepBigInteger) };
   } catch {
     return undefined;
   }

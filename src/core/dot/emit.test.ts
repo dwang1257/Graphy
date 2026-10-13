@@ -48,8 +48,8 @@ describe("emitDot", () => {
     }
   });
 
-  it("uses the layout font family for every label", () => {
-    const dot = emitDot(model({}), { layout: { ...DEFAULT_SETTINGS.layout, fontFamily: "Inter Tight" } });
+  it("uses the panel font family for every label", () => {
+    const dot = emitDot(model({}), options);
     expect(dot.match(/fontname="Inter Tight"/g)).toHaveLength(3);
   });
 
@@ -67,6 +67,14 @@ describe("emitDot", () => {
     expect(dot).toMatch(/"t_b" \[[^\]]*height=0, margin=0, fixedsize="true"\]/);
   });
 
+  it("measures grid text with wide font metrics so bold rendered values fit their cells", () => {
+    const dot = emitDot(model({
+      kind: "matrix",
+      nodes: [{ id: "a_grid", label: "", role: "normal", matrix: { showIndices: true, rows: [[{ text: "2147483647", filled: true }]] } }],
+    }), options);
+    expect(dot).toMatch(/"a_grid" \[[^\n]*fontname="Verdana"/);
+  });
+
   it("renders matrix nodes as tables with pane scoped cell links", () => {
     const dot = emitDot(model({
       kind: "matrix",
@@ -77,7 +85,7 @@ describe("emitDot", () => {
         matrix: { showIndices: false, rows: [[{ text: "1", filled: true }, { text: "0", filled: false }]] },
       }],
     }), options);
-    expect(dot).toContain('"b_grid" [shape="plaintext", style="", label=<<TABLE');
+    expect(dot).toContain('"b_grid" [shape="plaintext", style="", fontname="Verdana", label=<<TABLE');
     expect(dot).toContain('HREF="graphy://cell/b/0/1"');
   });
 
@@ -100,5 +108,36 @@ describe("graph edges", () => {
 
     expect(dot).toContain('layout="neato", overlap="false", pack="true"');
     expect(dot).toContain('"a0" -> "a1" [label="4", dir="none"]');
+  });
+
+  it("pads the weights of reciprocal and parallel edges so they do not run together", () => {
+    const dot = emitDot(model({
+      kind: "graph",
+      nodes: [{ id: "a0", label: "0", role: "normal" }, { id: "a1", label: "1", role: "normal" }, { id: "a2", label: "2", role: "normal" }],
+      edges: [
+        { from: "a0", to: "a1", role: "normal", label: "7" },
+        { from: "a1", to: "a0", role: "normal", label: "49" },
+        { from: "a1", to: "a2", role: "normal", label: "3" },
+      ],
+    }), options);
+
+    expect(dot).toContain('"a0" -> "a1" [label=" 7 "]');
+    expect(dot).toContain('"a1" -> "a0" [label=" 49 "]');
+    expect(dot).toContain('"a1" -> "a2" [label="3"]');
+  });
+
+  it("draws random links as light dashed loose edges with self loops on top", () => {
+    const dot = emitDot(model({
+      nodes: [{ id: "a0", label: "1", role: "root" }, { id: "a1", label: "2", role: "normal" }],
+      edges: [
+        { from: "a0", to: "a1", role: "normal" },
+        { from: "a1", to: "a0", role: "random" },
+        { from: "a1", to: "a1", role: "random" },
+      ],
+    }), options);
+
+    const random = `color="${PLACEHOLDER.terminal}", style="dashed", penwidth=1, arrowsize=0.55, constraint="false"`;
+    expect(dot).toContain(`"a1" -> "a0" [${random}];`);
+    expect(dot).toContain(`"a1" -> "a1" [${random}, tailport="n", headport="n"];`);
   });
 });

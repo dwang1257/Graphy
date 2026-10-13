@@ -11,21 +11,11 @@ import { DEFAULT_SETTINGS, type Layout } from "../settings/schema.js";
 import { SvgCache, useSceneRender, type SceneRender } from "./useSceneRender.js";
 
 const pending: Array<{ dot: string; resolve: (svg: string) => void }> = [];
-const engine = { ready: true, layouts: [] as string[], loads: [] as Array<() => void> };
 
 vi.mock("./graphviz.js", () => ({
-  isEngineReady: () => engine.ready,
-  loadEngine: () => engine.ready ? Promise.resolve() : new Promise<void>((resolve) => engine.loads.push(() => {
-    engine.ready = true;
-    resolve();
-  })),
-  layoutNow: (dot: string) => {
-    if (dot.includes("FAIL")) throw new Error("syntax error");
-    engine.layouts.push(dot);
-    return `base:${engine.layouts.length}:${dot.length}`;
-  },
-  renderDot: (dot: string) => new Promise<string>((resolve) => pending.push({ dot, resolve })),
-  yieldToMain: () => Promise.resolve(),
+  layout: (dot: string) => dot.includes("FAIL")
+    ? Promise.reject(new Error("syntax error"))
+    : new Promise<string>((resolve) => pending.push({ dot, resolve })),
 }));
 
 const layout = DEFAULT_SETTINGS.layout;
@@ -67,10 +57,9 @@ async function finish(index = 0): Promise<string> {
 }
 
 async function settleBase(): Promise<string> {
-  await act(async () => {
-    await Promise.resolve();
-  });
-  return latest!.svg;
+  const index = pending.findIndex((job) => job.dot === latest!.baseDot);
+  expect(index).toBeGreaterThanOrEqual(0);
+  return finish(index);
 }
 
 beforeEach(() => {
@@ -83,9 +72,6 @@ beforeEach(() => {
   vi.stubGlobal("document", dom.document);
   container = document.createElement("div") as unknown as HTMLDivElement;
   pending.length = 0;
-  engine.ready = true;
-  engine.layouts.length = 0;
-  engine.loads.length = 0;
   latest = undefined;
 });
 
@@ -108,45 +94,57 @@ describe("SvgCache", () => {
 });
 
 describe("useSceneRender", () => {
-  it("lays out the base scene in the same render once the engine is ready", async () => {
+  it("lays out the base scene asynchronously", async () => {
     await show(0);
     expect(latest!.baseDot).toContain("digraph");
-    expect(latest!.svg).toMatch(/^base:1:/);
-    expect(latest!.renderedBaseDot).toBe(latest!.baseDot);
-    expect(pending.some((job) => job.dot === latest!.baseDot)).toBe(false);
-  });
-
-  it("waits for the engine on first load without dropping the layout", async () => {
-    engine.ready = false;
-    await show(0);
     expect(latest!.svg).toBe("");
+    expect(latest!.error).toBeNull();
     expect(latest!.renderedBaseDot).toBe("");
-    expect(engine.loads).toHaveLength(1);
-    await act(async () => {
-      engine.loads[0]!();
-      await Promise.resolve();
-    });
-    expect(latest!.svg).toMatch(/^base:1:/);
+    expect(pending.map((job) => job.dot)).toEqual([latest!.baseDot]);
+    const base = await settleBase();
+    expect(latest!.svg).toBe(base);
     expect(latest!.renderedBaseDot).toBe(latest!.baseDot);
   });
 
-  it("re-lays out immediately for geometry changes and never for an identical layout", async () => {
+  it("holds the previous svg while a new layout is pending and never re-lays out an identical one", async () => {
     await show(0);
+    const first = await settleBase();
+    const firstDot = latest!.baseDot;
     await show(0, { ...layout });
-    expect(engine.layouts).toHaveLength(1);
+    expect(pending.filter((job) => job.dot === firstDot)).toHaveLength(0);
     await show(0, { ...layout, nodeShape: "square" });
-    expect(engine.layouts).toHaveLength(2);
-    expect(latest!.svg).toMatch(/^base:2:/);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(latest!.baseDot).not.toBe(firstDot);
+    expect(latest!.svg).toBe(first);
+    expect(latest!.renderedBaseDot).toBe(firstDot);
+    const second = await settleBase();
+    expect(latest!.svg).toBe(second);
+    expect(latest!.renderedBaseDot).toBe(latest!.baseDot);
+  });
+
+  it("drops a stale base layout when the scene changes back", async () => {
+    await show(0);
+    const first = await settleBase();
+    await show(0, { ...layout, nodeShape: "square" });
+    const square = pending.findIndex((job) => job.dot === latest!.baseDot);
+    await show(0);
+    expect(latest!.svg).toBe(first);
+    expect(latest!.renderedBaseDot).toBe(latest!.baseDot);
+    expect(pending.filter((job) => job.dot === latest!.baseDot)).toHaveLength(0);
+    await finish(square);
+    expect(latest!.svg).toBe(first);
   });
 
   it("reports layout errors for the current scene", async () => {
-    await show(0, { ...layout, fontFamily: "FAIL" });
+    await show(0, layout, [{ id: "a", title: "root", model: parseBinaryTree(["FAIL"], "root", "a") }]);
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(latest!.svg).toBe("");
     expect(latest!.error).toBe("syntax error");
     await show(0);
     expect(latest!.error).toBeNull();
-    expect(latest!.svg).toMatch(/^base:/);
+    await settleBase();
+    expect(latest!.svg).not.toBe("");
   });
 
   it("renders the active layout first, then prefetches upcoming ones, holding the previous svg meanwhile", async () => {

@@ -1,30 +1,10 @@
-import { KIND_LABELS, STRUCTURE_KINDS, isStructureKind, type StructureKind } from "../core/types.js";
+import { KIND_LABELS, STRUCTURE_KINDS, type StructureKind } from "../core/types.js";
 
-const UNSELECTED_KIND_LABEL = "Choose a structure";
+const UNSELECTED_KIND_LABEL = "Structure";
 
 const AUTO_KIND_LABEL = "Auto";
 
 export const NONE_KIND_LABEL = "None";
-
-export interface PendingStructureKind {
-  slug: string;
-  kind: StructureKind | null;
-}
-
-export function pendingKindForSlug(
-  pending: PendingStructureKind | undefined,
-  slug: string,
-): StructureKind | null | undefined {
-  return pending?.slug === slug ? pending.kind : undefined;
-}
-
-export function displayedStructureKind(
-  savedKind: string | undefined,
-  pendingKind: StructureKind | null | undefined,
-): StructureKind | undefined {
-  if (pendingKind === null) return undefined;
-  return pendingKind ?? (isStructureKind(savedKind) ? savedKind : undefined);
-}
 
 function uniqueKinds(kinds: ReadonlyArray<StructureKind | undefined>): StructureKind[] {
   const out: StructureKind[] = [];

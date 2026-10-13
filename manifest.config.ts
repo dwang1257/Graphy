@@ -1,13 +1,13 @@
 import { defineManifest } from "@crxjs/vite-plugin";
 import pkg from "./package.json" with { type: "json" };
 
-const SITES = ["https://leetcode.com/*", "https://leetcode.cn/*"];
+const SITES = ["https://leetcode.com/*"];
 
 export default defineManifest({
   manifest_version: 3,
   name: "Graphy - LeetCode Graph Visualizer",
   version: pkg.version,
-  description: "LeetCode Graph Visualizer: turn test cases into binary trees, linked lists, and graphs, then watch your solution run step by step.",
+  description: "LeetCode Graph Visualizer: turn test cases into trees, linked lists, grids, and graphs, then watch your solution run step by step.",
   permissions: ["storage"],
   action: { default_title: "Toggle Graphy" },
   background: { service_worker: "src/background/service-worker.ts", type: "module" },

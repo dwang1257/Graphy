@@ -1,9 +1,11 @@
 import { COUNT_NAMES, EDGE_NAMES, GRAPH_NAMES } from "../core/parse/graph.js";
+import { MATRIX_NAMES } from "../core/parse/matrix.js";
+import { CELL_LIMIT, NODE_LIMIT } from "../core/limits.js";
+import { MAX_TRACE_FRAMES } from "../core/trace.js";
 import { PYTHON_SENTINEL } from "../core/traceWire.js";
-import { NODE_LIMIT } from "../settings/schema.js";
 
 export const GRAPHY_TRACE_MARK = "GRAPHY_TRACE_V2";
-export const MAX_TRACE_OPS = 4000;
+export const MAX_TRACE_STEPS = MAX_TRACE_FRAMES - 3;
 export const MAX_TRACE_LINES = 100_000;
 
 const py = (names: readonly string[]): string => JSON.stringify(names);
@@ -15,34 +17,43 @@ def __graphy_install(G):
     import builtins
     import functools
     from collections import deque
+    from time import perf_counter
 
     S = "${PYTHON_SENTINEL}"
     LET = "abcdefghijklmnopqrstuvwxy"
     MAX_INPUT = ${NODE_LIMIT}
+    MAX_CELLS = ${CELL_LIMIT}
     MAX_ALLOC = ${NODE_LIMIT * 2}
-    MAX_OPS = ${MAX_TRACE_OPS}
+    MAX_STEPS = ${MAX_TRACE_STEPS}
     MAX_LINES = ${MAX_TRACE_LINES}
     MAX_SCAN = 1024
-    WATCH = frozenset(("val", "left", "right", "next"))
-    LINKS = ("left", "right", "next")
+    MIN_MEMO = 16
+    MAX_MEMO = 1024
+    BUDGET = 0.25
+    HEADROOM = 32
+    WATCH = frozenset(("val", "left", "right", "next", "random", "children"))
+    LINKS = ("left", "right", "next", "random")
     TREE = {"left": "<", "right": ">"}
+    LIST = {"next": ">", "random": "<"}
     AXES = (("row", "col"), ("r", "c"), ("i", "j"), ("x", "y"))
     DELTAS = frozenset(("d", "dd", "delta", "off", "offset", "dir", "step", "move"))
-    STEPS = frozenset(("d", "dir", "dirs", "direction", "directions", "delta", "deltas", "moves", "offsets", "steps", "neighbors", "neighbours", "nbrs", "adj"))
     HEAP = frozenset(("heappush", "heappop", "heappushpop", "heapreplace", "heapify"))
     PREFIXES = frozenset(("", "n", "nn", "new", "next", "nxt", "s", "src", "start", "e", "end", "dst", "t", "target", "cur", "curr", "prev", "p", "old", "mid", "top", "bot", "bottom"))
     EDGES = frozenset(${py(EDGE_NAMES)})
     GRAPHS = frozenset(${py(GRAPH_NAMES)})
     COUNTS = frozenset(${py(COUNT_NAMES)})
-    TR = {9: 95, 10: 95, 11: 95, 12: 95, 13: 95, 32: 95, 44: 95}
+    MATRICES = frozenset(${py(MATRIX_NAMES)})
+    TR = {9: 95, 10: 95, 11: 95, 12: 95, 13: 95, 32: 95, 44: 95, 57344: 95}
+    KEYS = {c: "%%%02X" % c for c in (9, 10, 11, 12, 13, 32, 37, 44, 61, 57344)}
     MISSING = object()
     NONE = frozenset()
     FN = type(__graphy_install)
-    HOME = __graphy_install.__code__
-    FILE = HOME.co_filename
-    FIRST = HOME.co_firstlineno
+    HOME = sys._getframe(2)
+    FILE = HOME.f_code.co_filename
+    FIRST = HOME.f_lineno
     SKIP = set()
     METHODS = []
+    WRAPS = []
     raw = object.__getattribute__
 
     class State(object):
@@ -56,18 +67,23 @@ def __graphy_install(G):
     st.calls = 0
     st.patched = []
     st.saved = None
+    st.memo = {}
+    st.deadline = 0
 
     def reset(args):
         st.ids = {}
         st.keep = []
         st.kinds = {}
         st.visited = set()
+        st.held = {}
+        st.where = {}
         st.pending = []
         st.steps = []
-        st.nops = 0
+        st.nsteps = 0
         st.lines = 0
         st.alloc = 0
         st.dead = set()
+        st.live = set()
         st.shown = {}
         st.front = set()
         st.fframe = None
@@ -87,10 +103,14 @@ def __graphy_install(G):
         st.cline = None
         st.heaps = {}
         st.closing = False
+        st.cut = False
         st.top = None
+        st.decl = []
+        st.pframe = None
         st.args = args
         st.inputs = set(id(a) for a in args)
         st.me = args[0] if args else None
+        st.kids = {}
 
     reset(())
 
@@ -109,20 +129,25 @@ def __graphy_install(G):
             return "t"
         if "next" in d:
             return "l"
+        if "children" in d:
+            return "n"
         return None
 
     def learn(cls, k):
         if cls not in st.kinds and isinstance(cls, type) and cls.__module__ != "builtins":
             st.kinds[cls] = k
 
-    def label(v):
+    def label(v, n=12, tr=TR):
         if v is MISSING:
             return ""
         try:
             s = v if type(v) is str else str(v)
         except Exception:
             s = "?"
-        return s[:12].translate(TR)
+        return s[:n].translate(tr)
+
+    def gkey(v):
+        return label(v, None, KEYS)
 
     def emit(op):
         if st.on or st.closing:
@@ -130,10 +155,10 @@ def __graphy_install(G):
 
     def flush():
         if st.pending:
-            st.nops += len(st.pending)
+            st.nsteps += 1
             st.steps.append(",".join(st.pending))
             st.pending = []
-            if st.on and st.nops > MAX_OPS:
+            if st.on and st.nsteps > MAX_STEPS:
                 halt()
 
     def tag(o, r, k):
@@ -161,28 +186,81 @@ def __graphy_install(G):
                     return n
         return n
 
-    def tag_chain(o, p, k):
+    def tag_nary(root, p):
+        tag(root, p + "0", "n")
+        seen = [root]
+        q = deque(seen)
+        while q and len(seen) <= MAX_INPUT:
+            for c in kid_list(dict_of(q.popleft()) or {}):
+                if c is not None and id(c) not in st.ids and shape(c) == "n":
+                    tag(c, p + str(len(seen)), "n")
+                    seen.append(c)
+                    q.append(c)
+        for o in seen:
+            d = dict_of(o) or {}
+            st.kids[st.ids[id(o)]] = kid_state(d, kid_refs(d, False))
+        return len(seen)
+
+    def kid_list(d):
+        c = d.get("children")
+        return c if type(c) is list or type(c) is tuple else ()
+
+    def kid_state(d, s):
+        c = d.get("children")
+        return d, c, c[:] if type(c) is list else None, s
+
+    def kid_refs(d, make):
+        out = []
+        for c in kid_list(d):
+            cr = (ensure(c) if make else st.ids.get(id(c))) if type(c) in st.kinds else None
+            if cr is not None:
+                out.append(cr)
+        return "|".join(out) or "-"
+
+    def relink(d, r):
+        s = kid_refs(d, True)
+        old = st.kids.get(r)
+        st.kids[r] = kid_state(d, s)
+        if (old[3] if old else "-") == s:
+            return
+        emit(r + "*" + s)
+        st.linked = True
+        st.mutated = True
+
+    def kids():
+        if not st.alloc and not st.ast.kw:
+            return
+        moved = [r for r, (d, c, old, _) in st.kids.items() if d.get("children") is not c or (type(c) is list and c != old)]
+        for r in moved:
+            relink(st.kids[r][0], r)
+
+    def tag_chain(o, p, k, out):
         n = 0
         while o is not None and id(o) not in st.ids and shape(o) == "l":
+            d = dict_of(o) or {}
             tag(o, p + str(k), "l")
+            out.append(label(d.get("val", MISSING)).replace("|", "_"))
             k += 1
             n += 1
             if n > MAX_INPUT:
                 break
-            o = (dict_of(o) or {}).get("next")
+            o = d.get("next")
         return k, n
 
-    def is_grid(a):
+    def bind(k, p, name, out):
+        if out == []:
+            return
+        s = ":" + k + p + "=" + (name if name.isascii() and name.isidentifier() else "")
+        st.decl.append(s if out is None else s + "=" + "|".join(out))
+
+    def is_grid(a, name=""):
         if type(a) is not list or not a:
             return False
-        first = a[0]
-        if type(first) is str:
-            w = len(first)
-            return w > 0 and all(type(r) is str and len(r) == w for r in a)
-        if type(first) is not list:
+        t = type(a[0])
+        if t is not list and (t is not str or not a[0] or name not in MATRICES):
             return False
-        w = len(first)
-        return all(type(r) is list and len(r) == w for r in a)
+        w = len(a[0])
+        return all(type(r) is t and len(r) == w for r in a)
 
     def graphish(name, a):
         if type(a) is not list or not all(type(r) is list for r in a):
@@ -210,7 +288,7 @@ def __graphy_install(G):
             if id(x) in st.ids:
                 continue
             d = dict_of(x) or {}
-            lb = label(d.get("val", MISSING))
+            lb = gkey(d.get("val", MISSING))
             st.ids[id(x)] = "$" + lb
             st.keep.append(x)
             st.glabels.add(lb)
@@ -232,7 +310,7 @@ def __graphy_install(G):
                 continue
             for x in (row[:2] if edges else row):
                 if type(x) is int or type(x) is str:
-                    st.glabels.add(label(x))
+                    st.glabels.add(gkey(x))
 
     def tag_args(args, names):
         total = 0
@@ -244,14 +322,23 @@ def __graphy_install(G):
             if k == "t":
                 if id(a) not in st.ids:
                     total += tag_tree(a, p)
+                    bind("t", p, name, None)
+            elif k == "n":
+                if id(a) not in st.ids:
+                    total += tag_nary(a, p)
+                    bind("n", p, name, None)
             elif k == "l":
-                total += tag_chain(a, p, 0)[1]
+                out = []
+                total += tag_chain(a, p, 0, out)[1]
+                bind("l", p, name, out)
             elif type(a) is list and a and len(a) <= MAX_INPUT and all(e is None or shape(e) == "l" for e in a):
                 k = 0
+                out = []
                 for e in a:
                     if e is not None:
-                        k, n = tag_chain(e, p, k)
+                        k, n = tag_chain(e, p, k, out)
                         total += n
+                bind("l", p, name, out)
             elif type(a) is not list and "neighbors" in (dict_of(a) or ()):
                 if not tag_graph(a):
                     return False
@@ -260,7 +347,7 @@ def __graphy_install(G):
                 if len(a) <= MAX_INPUT * 4:
                     graph_labels(name, a)
                     st.graphed = True
-            elif is_grid(a) and sum(len(r) for r in a) <= MAX_INPUT:
+            elif is_grid(a, name) and sum(len(r) for r in a) <= MAX_CELLS:
                 g = grid_of(a, p)
                 st.grids.append(g)
                 st.gnames[name] = g
@@ -279,7 +366,7 @@ def __graphy_install(G):
         for key, bases in st.ast.bases.items():
             best = None
             for nm, cnt in bases.items():
-                g = st.gnames.get(nm)
+                g = st.gnames.get(nm) or st.gnames.get(st.ast.alias.get(nm))
                 if g is not None and (best is None or cnt > best[0]):
                     best = (cnt, g)
             if best is not None:
@@ -307,7 +394,7 @@ def __graphy_install(G):
     def arrow(k, f):
         if k == "t":
             return TREE.get(f)
-        return ">" if f == "next" else None
+        return LIST.get(f)
 
     def ensure(o):
         r = st.ids.get(id(o))
@@ -321,6 +408,9 @@ def __graphy_install(G):
         todo = [(o, r, k)] if r is not None else []
         while todo:
             x, xr, xk = todo.pop()
+            if xk == "n":
+                relink(dict_of(x) or {}, xr)
+                continue
             xd = dict_of(x) or {}
             for f in LINKS:
                 ch = arrow(xk, f)
@@ -350,6 +440,9 @@ def __graphy_install(G):
         elif name == "val":
             emit(r + "=" + label(value))
             return
+        if name == "children":
+            relink(dict_of(o) or {}, r)
+            return
         ch = arrow(k, name)
         if ch is None:
             return
@@ -374,9 +467,8 @@ def __graphy_install(G):
                 v = fallback
             if st.on and not st.busy:
                 r = st.ids.get(id(self))
-                if r is not None and r not in st.visited:
-                    st.visited.add(r)
-                    st.pending.append(r)
+                if r is not None:
+                    visit(r)
             return v
 
         def graphy_put(self, v):
@@ -443,12 +535,13 @@ def __graphy_install(G):
             st.on = False
             sys.settrace(st.saved)
         st.saved = None
+        st.memo = {}
         unpatch()
 
     def halt():
         if st.on:
             flush()
-            st.steps.append("~")
+            st.cut = True
             stop()
 
     def gather(v, out, deep):
@@ -481,6 +574,7 @@ def __graphy_install(G):
                 c = d.get(f)
                 if c is not None and type(c) in kinds:
                     roots.append(c)
+            roots.extend(c for c in kid_list(d) if type(c) in kinds)
         return seen
 
     def liveness(f, ret):
@@ -500,10 +594,12 @@ def __graphy_install(G):
             roots.append(ret)
         seen = reach(roots)
         dead = st.dead
+        live = st.live
         for i, r in st.ids.items():
             if i in seen:
                 dead.discard(r)
-            elif r not in dead and (f is not None or r[0] != "z"):
+                live.add(r)
+            elif r not in dead and (r[0] != "z" or (f is not None and r in live)):
                 dead.add(r)
                 emit("!" + r)
 
@@ -528,9 +624,24 @@ def __graphy_install(G):
                         found.add(r)
         return found
 
+    def scan(fn, v, *arg):
+        n = len(v)
+        if n < MIN_MEMO or n > MAX_SCAN:
+            return fn(v, *arg)
+        key = (id(v), fn, arg)
+        nids = len(st.ids)
+        c = st.memo.get(key)
+        if c is not None and c[0] is v and c[2] == nids and c[1] == v:
+            return c[3]
+        r = fn(v, *arg)
+        if len(st.memo) >= MAX_MEMO:
+            st.memo = {}
+        st.memo[key] = (v, v.copy() if hasattr(v, "copy") else v, nids, r)
+        return r
+
     def on_line(f):
         st.lines += 1
-        if st.lines > MAX_LINES:
+        if st.lines > MAX_LINES or (st.lines & 255 == 0 and perf_counter() > st.deadline):
             halt()
             return
         loc = f.f_locals
@@ -539,10 +650,12 @@ def __graphy_install(G):
         graphed = st.graphed
         if gridded:
             diff()
-        A = st.ast if gridded or graphed else None
+        if st.kids:
+            kids()
+        A = st.ast
         M = {}
         fr = set()
-        seen = set()
+        held = {}
         heap = None
         for k, v in loc.items():
             r = ids.get(id(v))
@@ -552,35 +665,53 @@ def __graphy_install(G):
                 continue
             t = type(v)
             if graphed and (t is int or t is str) and k in A.nodes:
-                lb = label(v)
+                lb = gkey(v)
                 if lb in st.glabels and within(A, k, f.f_lineno):
                     M[k] = "$" + lb
                 continue
             if (t is list or t is deque or t is set or t is tuple) and id(v) not in st.inputs:
-                found = contents(v)
+                if not v:
+                    if k in st.held:
+                        held[k] = NONE
+                    continue
+                popped = t is deque or k in A.popped
+                found = scan(contents, v)
                 if found:
-                    fr |= found
+                    if t is set:
+                        held[k] = found
+                    elif popped:
+                        fr |= found
                 elif graphed:
-                    if t is set:
-                        seen |= nodeset(v, False) or NONE
-                    elif t is list and flags(v, seen):
-                        pass
-                    elif t is deque or (t is list and k in A.popped):
+                    x = scan(nodeset, v, False) if t is set else flags(v) if t is list else None
+                    if x is not None:
+                        held[k] = x
+                    elif popped:
                         if heap is None:
                             heap = heapy(f.f_code)
-                        fr |= nodeset(v, heap) or NONE
+                        fr |= scan(nodeset, v, heap) or NONE
                 elif gridded:
-                    if t is set:
-                        seen |= cellset(v, False) or NONE
-                    elif not (t is list and marks(v, seen)) and k.lower() not in STEPS:
+                    g, path = where(k)
+                    x = scan(cellset, v, (g, None, False)) if t is set else marks(v, g) if t is list else None
+                    if x is not None:
+                        held[k] = x
+                    elif popped:
                         if heap is None:
                             heap = heapy(f.f_code)
-                        fr |= cellset(v, heap) or NONE
+                        fr |= scan(cellset, v, (g, path, heap)) or NONE
         lost = False
         shown = st.shown
+        heads = A.heads.get(f.f_lineno)
+        if heads:
+            for k in heads:
+                if k in shown:
+                    M[k] = shown[k]
+                else:
+                    M.pop(k, None)
         if M != shown:
             added = [k for k in M if shown.get(k) != M[k]]
-            if added:
+            if added or f is st.pframe:
+                if st.lastf is None:
+                    added.reverse()
                 for k in shown:
                     if k not in M:
                         emit("@" + k + "=-")
@@ -589,9 +720,14 @@ def __graphy_install(G):
                 news = set(M.values())
                 lost = any(r not in news for r in shown.values())
                 st.shown = M
-        for c in sorted(seen - st.visited):
-            st.visited.add(c)
-            emit(c)
+                st.pframe = f
+        if held:
+            track(held)
+        for k, r in M.items():
+            if r[0] != "$" and shown.get(k) != r:
+                visit(r)
+            if st.lastf is None:
+                break
         if gridded:
             cells(loc, f)
         if graphed:
@@ -612,6 +748,54 @@ def __graphy_install(G):
             liveness(f, None)
         flush()
 
+    def unpoint():
+        for k in list(st.shown) + list(st.cshown):
+            emit("@" + k + "=-")
+        st.shown = {}
+        st.cshown = {}
+        st.chold = {}
+
+    def visit(c):
+        if c not in st.visited:
+            st.visited.add(c)
+            emit(c)
+
+    def unvisit(c):
+        if c in st.visited and not any(c in refs for refs in st.held.values()):
+            st.visited.discard(c)
+            emit("-" + c)
+
+    def track(held):
+        hs = st.held
+        gone = set()
+        new = set()
+        for k, refs in held.items():
+            old = hs.get(k, NONE)
+            if old is refs or old == refs:
+                continue
+            hs[k] = refs
+            gone |= old - refs
+            new |= refs - old
+        for c in sorted(gone):
+            unvisit(c)
+        for c in sorted(new):
+            visit(c)
+
+    def where(k):
+        w = st.where.get(k)
+        if w is None:
+            g = path = None
+            for key, p in st.ast.used.get(k, ()):
+                if key not in st.ast.akeys:
+                    continue
+                if g is None:
+                    g = st.pgrid.get(key)
+                if path is None:
+                    path = p
+            w = (g or st.grids[0], path)
+            st.where[k] = w
+        return w
+
     def within(A, k, line):
         spans = A.scoped.get(k)
         return spans is None or any(a <= line <= b for a, b in spans)
@@ -621,6 +805,7 @@ def __graphy_install(G):
         g.obj = a
         g.pane = p
         g.snap = [r[:] if type(r) is list else r for r in a]
+        g.orig = list(g.snap)
         return g
 
     def cid(g, r, c):
@@ -635,13 +820,15 @@ def __graphy_install(G):
                 old = snap[ri]
                 if row == old:
                     continue
+                o = g.orig[ri]
                 for ci in range(min(len(row), len(old))):
                     if row[ci] != old[ci]:
                         c = cid(g, ri, ci)
                         emit(c + "=" + label(row[ci]))
-                        if c not in st.visited:
-                            st.visited.add(c)
-                            emit(c)
+                        if ci < len(o) and row[ci] == o[ci]:
+                            unvisit(c)
+                        else:
+                            visit(c)
                 snap[ri] = row[:] if type(row) is list else row
 
     def inside(g, r, c):
@@ -655,11 +842,21 @@ def __graphy_install(G):
             st.heaps[code] = h
         return h
 
-    def cellset(v, heap):
+    def at(e, path):
+        for i in path[:-1]:
+            if (type(e) is not tuple and type(e) is not list) or len(e) <= i:
+                return None
+            e = e[i]
+        j = path[-1]
+        if (type(e) is not tuple and type(e) is not list) or len(e) <= j + 1:
+            return None
+        return e[j], e[j + 1]
+
+    def cellset(v, w):
         n = len(v)
         if n == 0 or n > MAX_SCAN:
             return None
-        g = st.grids[0]
+        g, path, heap = w
         snap = g.snap
         width = len(snap[0]) if snap else 0
         out = set()
@@ -674,25 +871,41 @@ def __graphy_install(G):
                     return None
             elif len(e) != m:
                 return None
-            r, c = (e[m - 2], e[m - 1]) if heap and m > 2 else (e[0], e[1])
+            if path is not None:
+                rc = at(e, path)
+                if rc is None:
+                    return None
+                r, c = rc
+            else:
+                r, c = (e[m - 2], e[m - 1]) if heap and m > 2 else (e[0], e[1])
             if not inside(g, r, c):
                 return None
             out.add(cid(g, r, c))
         return out
 
-    def marks(v, out):
-        g = st.grids[0]
+    def marks(v, g):
         snap = g.snap
-        if not v or len(v) != len(snap) or type(v[0]) is not list or not v[0] or type(v[0][0]) is not bool:
-            return False
-        for ri in range(len(v)):
-            row = v[ri]
-            if type(row) is not list:
-                return False
-            for ci in range(min(len(row), len(snap[ri]))):
-                if row[ci] is True:
-                    out.add(cid(g, ri, ci))
-        return True
+        n = len(v)
+        if not v or n != len(snap) or type(v[0]) is not list or not v[0] or type(v[0][0]) is not bool:
+            return None
+        key = (id(v), g)
+        c = st.memo.get(key)
+        if c is None or c[0] is not v:
+            if len(st.memo) >= MAX_MEMO:
+                st.memo = {}
+            c = st.memo[key] = [v, [None] * n, [NONE] * n, NONE]
+        rows = c[1]
+        if v != rows:
+            sets = c[2]
+            for ri in range(n):
+                row = v[ri]
+                if row != rows[ri]:
+                    if type(row) is not list:
+                        return None
+                    rows[ri] = row[:]
+                    sets[ri] = frozenset(cid(g, ri, ci) for ci in range(min(len(row), len(snap[ri]))) if row[ci] is True)
+            c[3] = NONE.union(*sets)
+        return c[3]
 
     def nodeset(v, heap):
         n = len(v)
@@ -713,22 +926,23 @@ def __graphy_install(G):
                 if r is None:
                     if t is not int and t is not str:
                         return None
-                    lb = label(e)
+                    lb = gkey(e)
                     if lb not in st.glabels:
                         return None
                     r = "$" + lb
             out.add(r)
         return out
 
-    def flags(v, out):
+    def flags(v):
         if not v or type(v[0]) is not bool or len(v) > MAX_SCAN:
-            return False
+            return None
+        out = set()
         for i in range(len(v)):
             if v[i] is True:
                 lb = str(i)
                 if lb in st.glabels:
                     out.add("$" + lb)
-        return True
+        return out
 
     def notes(loc):
         snaps = st.nsnap
@@ -754,7 +968,7 @@ def __graphy_install(G):
                     break
                 tk = type(key)
                 if tk is int or tk is str:
-                    lb = label(key)
+                    lb = gkey(key)
                     if lb in st.glabels:
                         cur[lb] = label(val)
             if cur is None:
@@ -790,13 +1004,31 @@ def __graphy_install(G):
         A.keyed = set()
         A.popped = set()
         A.deep = False
+        A.kw = False
         A.scoped = {}
+        A.heads = {}
+        A.used = {}
         bound = set()
         strong = set()
         subs = []
+        edged = set()
+        alias = {}
 
         def name(e):
             return e.id if isinstance(e, ast.Name) else None
+
+        def source(e):
+            if isinstance(e, ast.Subscript) and isinstance(e.slice, ast.Slice):
+                return source(e.value)
+            if isinstance(e, ast.Call):
+                f = e.func
+                if isinstance(f, ast.Attribute) and f.attr == "copy" and not e.args:
+                    return source(f.value)
+                return source(e.args[0]) if owner_of(f) in ("list", "deepcopy") and len(e.args) == 1 else None
+            if isinstance(e, ast.ListComp) and len(e.generators) == 1:
+                g = e.generators[0]
+                return source(g.iter) if name(g.target) and source(e.elt) == g.target.id else None
+            return name(e)
 
         def leaves(t):
             if isinstance(t, ast.Name):
@@ -807,6 +1039,33 @@ def __graphy_install(G):
                     out.extend(leaves(e))
                 return out
             return []
+
+        def heapcall(f):
+            return name(f) in HEAP or (isinstance(f, ast.Attribute) and f.attr in HEAP)
+
+        def owner_of(e):
+            return e.attr if isinstance(e, ast.Attribute) else name(e)
+
+        def slots(e, path, out):
+            if not isinstance(e, (ast.Tuple, ast.List)):
+                return
+            elts = e.elts
+            for i in range(len(elts)):
+                x = elts[i]
+                if isinstance(x, (ast.Tuple, ast.List)):
+                    slots(x, path + (i,), out)
+                elif i + 1 < len(elts) and name(x) and name(elts[i + 1]):
+                    out.append((name(x) + ":" + name(elts[i + 1]), path + (i,)))
+
+        def entry(k, e):
+            if k:
+                slots(e, (), A.used.setdefault(k, []))
+
+        def seed(k, e):
+            if isinstance(e, ast.Call) and e.args:
+                seed(k, e.args[0])
+            elif isinstance(e, (ast.List, ast.Set, ast.Tuple)) and e.elts:
+                entry(k, e.elts[0])
 
         def pair(elts, line, book, owner):
             if len(elts) != 2:
@@ -820,6 +1079,7 @@ def __graphy_install(G):
                 A.axes.append(key)
             if owner:
                 A.bases[key][owner] = A.bases[key].get(owner, 0) + 1
+                A.used.setdefault(owner, []).append((key, None))
             if book is A.loads:
                 strong.add(key)
             book.setdefault(line, set()).add(key)
@@ -828,44 +1088,66 @@ def __graphy_install(G):
             try:
                 tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
             except Exception:
+                A.kw = True
                 continue
             base = fn.__code__.co_firstlineno - 1
             for n in ast.walk(tree):
                 line = base + getattr(n, "lineno", 0)
+                val = getattr(n, "value", None)
+                if (isinstance(n, ast.Attribute) and n.attr == "children" and not isinstance(n.ctx, ast.Load)) or (isinstance(val, ast.Attribute) and val.attr == "children" and (isinstance(n, (ast.Attribute, ast.Assign, ast.NamedExpr)) or (isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load)))):
+                    A.kw = True
                 if isinstance(n, ast.Subscript):
                     i = name(n.slice)
                     if i:
                         subs.append((name(n.value), i))
                     if isinstance(n.value, ast.Subscript):
                         A.deep = True
-                        pair((n.value.slice, n.slice), line, A.loads, name(n.value.value))
+                        pair((n.value.slice, n.slice), line, A.loads, owner_of(n.value.value))
                 elif isinstance(n, ast.Tuple) and isinstance(n.ctx, ast.Load):
                     pair(n.elts, line, A.loads, None)
                 elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Tuple):
                     if isinstance(n.value, ast.Call):
                         pair(n.targets[0].elts, line, A.stores, None)
+                        c = n.value.func
+                        if isinstance(c, ast.Attribute) and c.attr in ("pop", "popleft"):
+                            entry(name(c.value), n.targets[0])
+                        elif heapcall(c) and n.value.args:
+                            entry(name(n.value.args[0]), n.targets[0])
                     elif isinstance(n.value, ast.Subscript) and name(n.value.value) in EDGES:
                         A.nodes.update(leaves(n.targets[0])[:2])
+                elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                    seed(n.targets[0].id, n.value)
+                    s = source(n.value)
+                    if s and s != n.targets[0].id:
+                        alias[n.targets[0].id] = s
                 elif isinstance(n, ast.For):
                     span = (line, base + (n.end_lineno or n.lineno))
-                    for v in leaves(n.target):
+                    targets = leaves(n.target)
+                    for v in targets:
                         A.scoped.setdefault(v, []).append(span)
+                    A.heads.setdefault(line, set()).update(targets)
                     it = n.iter
                     fname = name(it.func) if isinstance(it, ast.Call) else None
+                    if fname == "enumerate" and it.args and name(it.args[0]) in EDGES:
+                        edged.update(targets[:1])
                     if fname not in ("enumerate", "zip") and isinstance(n.target, ast.Tuple):
                         pair(n.target.elts, line, A.stores, None)
                     if fname in ("sorted", "zip", "reversed", "list") and it.args:
                         it = it.args[0]
                     if isinstance(it, ast.Subscript):
-                        A.nodes.update(leaves(n.target)[:1])
+                        A.nodes.update(targets[:1])
                     elif name(it) in EDGES:
-                        A.nodes.update(leaves(n.target)[:2])
+                        A.nodes.update(targets[:2])
                 elif isinstance(n, ast.Call):
                     f = n.func
                     if isinstance(f, ast.Attribute) and f.attr in ("pop", "popleft") and name(f.value):
                         A.popped.add(f.value.id)
-                    elif (name(f) in HEAP or (isinstance(f, ast.Attribute) and f.attr in HEAP)) and n.args and name(n.args[0]):
+                    elif heapcall(f) and n.args and name(n.args[0]):
                         A.popped.add(n.args[0].id)
+                        if len(n.args) > 1:
+                            entry(n.args[0].id, n.args[1])
+                    elif isinstance(f, ast.Attribute) and f.attr in ("append", "appendleft", "add", "remove", "discard") and n.args:
+                        entry(name(f.value), n.args[0])
             for n in ast.walk(tree):
                 if isinstance(n, ast.arg):
                     bound.add(n.arg)
@@ -876,10 +1158,17 @@ def __graphy_install(G):
                     bound.update(leaves(n.target))
         for v in bound:
             A.scoped.pop(v, None)
+        A.alias = {}
+        for k in alias:
+            v = k
+            for _ in alias:
+                v = alias.get(v, v)
+            A.alias[k] = v
         A.axes = [k for k in A.axes if k in strong]
         A.akeys = set(A.axes)
+        edged.update(i for owner, i in subs if owner in EDGES)
         for owner, i in subs:
-            if owner not in EDGES and i != "_":
+            if owner not in EDGES and i != "_" and i not in edged:
                 A.nodes.add(i)
         for owner, i in subs:
             if owner and owner not in EDGES and i in A.nodes:
@@ -895,8 +1184,9 @@ def __graphy_install(G):
             rv = loc.get(a)
             cv = loc.get(b)
             if type(rv) is int and type(cv) is int:
-                g = st.pgrid.get(key, first)
-                out[key] = cid(g, rv, cv) if inside(g, rv, cv) else None
+                g = st.pgrid.get(key)
+                if g is not None:
+                    out[key] = cid(g, rv, cv) if inside(g, rv, cv) else None
                 used.add(a)
                 used.add(b)
         for k, rv in loc.items():
@@ -970,6 +1260,8 @@ def __graphy_install(G):
     def ltrace(frame, event, arg):
         if not st.on:
             return None
+        if event == "return":
+            st.level -= 1
         if st.busy:
             return ltrace
         if event == "line":
@@ -980,6 +1272,8 @@ def __graphy_install(G):
                 halt()
             finally:
                 st.busy = False
+        elif event == "return" and frame.f_back is st.top:
+            unpoint()
         elif event == "return":
             if st.grids and st.chold:
                 commit()
@@ -989,13 +1283,19 @@ def __graphy_install(G):
     def rtrace(frame, event, arg):
         if not st.on:
             return None
-        if event == "return" and not st.busy:
-            flush()
+        if event == "return":
+            st.level -= 1
+            if not st.busy:
+                flush()
         return rtrace
 
     def gtrace(frame, event, arg):
         c = frame.f_code
         if c.co_filename != FILE or c.co_firstlineno >= FIRST:
+            return None
+        st.level += 1
+        if st.level > sys.getrecursionlimit() - HEADROOM:
+            halt()
             return None
         return rtrace if id(c) in SKIP else ltrace
 
@@ -1011,12 +1311,16 @@ def __graphy_install(G):
             return
         if not st.ids and not active and not names_node(fn):
             return
-        if active:
-            prepare()
+        prepare()
         patch()
         st.top = frame
+        st.level = 0
+        while frame is not None:
+            st.level += 1
+            frame = frame.f_back
         st.saved = sys.gettrace()
         st.on = True
+        st.deadline = perf_counter() + BUDGET
         sys.settrace(gtrace)
 
     def settle(ret):
@@ -1033,19 +1337,27 @@ def __graphy_install(G):
                         emit(cid(g, ri, ci) + "=" + label(ret[ri][ci]))
             return
 
+    def close_grids(ret):
+        if st.grids:
+            diff()
+            commit()
+            if is_grid(ret) and all(ret is not g.obj for g in st.grids):
+                settle(ret)
+
     def finish(fn, ret, ok):
-        st.closing = st.on and ok
+        cut = st.cut
+        st.closing = (st.on or cut) and ok
         stop()
         try:
-            if st.closing:
+            if st.closing and cut:
+                close_grids(ret)
+            elif st.closing:
+                if st.kids:
+                    kids()
                 for r in sorted(st.front):
                     emit("&-" + r)
                 st.front = set()
-                if st.grids:
-                    diff()
-                    commit()
-                    if is_grid(ret) and all(ret is not g.obj for g in st.grids):
-                        settle(ret)
+                close_grids(ret)
                 if ret is not None and type(ret) in st.kinds:
                     r = ensure(ret)
                     if r is not None:
@@ -1054,20 +1366,27 @@ def __graphy_install(G):
                 elif ret is None and names_node(fn):
                     liveness(None, None)
                     emit("^-")
+                elif st.linked:
+                    liveness(None, None)
             flush()
-            if any(s != "~" for s in st.steps):
-                builtins.print(S + str(st.calls) + " " + " ".join(st.steps))
+            if st.steps:
+                builtins.print(S + str(st.calls) + " " + " ".join(([",".join(st.decl)] if st.decl else []) + st.steps + (["~"] if cut else [])))
         except Exception:
             pass
         finally:
             st.calls += 1
             reset(())
 
+    def swap(on):
+        for name, fn, w in WRAPS:
+            setattr(sol, name, w if on else fn)
+
     def wrap(fn):
         def __graphy_wrapped(*args, **kwargs):
             if st.depth:
                 return fn(*args, **kwargs)
             st.depth = 1
+            swap(False)
             ok = False
             ret = None
             try:
@@ -1078,8 +1397,12 @@ def __graphy_install(G):
                 ret = fn(*args, **kwargs)
                 ok = True
                 return ret
+            except BaseException as e:
+                e.__traceback__ = e.__traceback__.tb_next
+                raise
             finally:
                 st.depth = 0
+                swap(True)
                 finish(fn, ret, ok)
         try:
             functools.update_wrapper(__graphy_wrapped, fn)
@@ -1094,14 +1417,16 @@ def __graphy_install(G):
         if type(attr) is FN:
             METHODS.append(attr)
             if not name.startswith("_"):
-                setattr(sol, name, wrap(attr))
+                WRAPS.append((name, attr, wrap(attr)))
+    swap(True)
 
 __graphy_install(globals())
 `;
 
 export function instrumentPython(code: string): string {
   if (code.includes(GRAPHY_TRACE_MARK)) return code;
-  return `${code.replace(/\s+$/, "")}\n${PYTHON_TRACER}`;
+  const line = `exec(compile(${JSON.stringify(PYTHON_TRACER)}, "<graphy>", "exec"))`;
+  return code.endsWith("\n") ? `${code}${line}\n` : `${code}\n${line}`;
 }
 
 export function instrumentRunBody(body: unknown): string | null {

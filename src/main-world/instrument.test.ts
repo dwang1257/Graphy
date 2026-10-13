@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { buildTrace, type Trace } from "../core/trace.js";
-import { TRACE_SENTINEL } from "../core/traceWire.js";
+import { traceTextForCase } from "../core/traceCases.js";
+import { stripCheckBody, TRACE_SENTINEL } from "../core/traceWire.js";
 import { parseGraph, type GraphOptions } from "../core/parse/graph.js";
 import { parseMatrix } from "../core/parse/matrix.js";
+import { parseNaryTree } from "../core/parse/naryTree.js";
 import type { GNode, GraphModel, Links, Pane } from "../core/types.js";
 import { GRAPHY_TRACE_MARK, instrumentPython, instrumentRunBody } from "./instrument.js";
 
@@ -306,9 +308,9 @@ describe("instrumentRunBody", () => {
 describe.skipIf(!PYTHON)("python tracer", () => {
   it.each([
     ["preorder", PRE, ["1", "2", "4", "5", "3", "6"]],
-    ["inorder", IN, ["4", "2", "5", "1", "3", "6"]],
-    ["postorder", POST, ["4", "5", "2", "6", "3", "1"]],
-  ])("records the %s visit order from .val reads", (_name, code, expected) => {
+    ["inorder", IN, ["1", "2", "4", "5", "3", "6"]],
+    ["postorder", POST, ["1", "2", "4", "5", "3", "6"]],
+  ])("marks nodes visited in %s as the walk lands on them", (_name, code, expected) => {
     const [result] = runCases(code, "order", [[T]], ["tree"]);
     expect(result!.clean).toBe(true);
     const trace = buildTrace(result!.stdout, [treePane(T)]);
@@ -368,6 +370,22 @@ describe.skipIf(!PYTHON)("python tracer", () => {
     expect(result!.clean).toBe(true);
   });
 
+  it("keeps user prints that contain the sentinel and still finds the trace", () => {
+    const code = `class Solution:
+    def order(self, root: Optional[TreeNode]) -> int:
+        print("x\\ue000y weird")
+        print("\\ue0000 z", end="")
+        node = root.left
+        return node.val
+`;
+    const [result] = runCases(code, "order", [[T]], ["tree"]);
+    const plain = runCases(code, "order", [[T]], ["tree"], false)[0]!.stdout;
+    expect(plain).toBe(`x${TRACE_SENTINEL}y weird\n${TRACE_SENTINEL}0 z`);
+    expect(stripCheckBody({ std_output_list: [result!.stdout] })).toEqual({ std_output_list: [plain] });
+    const trace = buildTrace(traceTextForCase({ stdoutByCase: [result!.stdout] }, 0), [treePane(T)]);
+    expect(trace.frames.at(-2)!.pointers.node).toBe("a1");
+  });
+
   it("writes a partial line and re-raises when the solution throws", () => {
     const code = `class Solution:
     def order(self, root: Optional[TreeNode]) -> int:
@@ -404,7 +422,7 @@ describe.skipIf(!PYTHON)("python tracer", () => {
     expect(fastest(traced)).toBeLessThan(fastest(plain) * 3 + 0.002);
   });
 
-  it("stops recording after the op cap and marks the trace truncated", () => {
+  it("stops recording after the step cap and marks the trace truncated", () => {
     const code = `class Solution:
     def walk(self, head: Optional[ListNode]) -> int:
         n = 0
@@ -469,7 +487,7 @@ describe.skipIf(!PYTHON)("python tracer", () => {
     expect(last.topology.links.a0).toEqual({});
     const names = new Set(trace.frames.flatMap((frame) => Object.keys(frame.pointers)));
     expect(names).toEqual(new Set(["head", "curr", "nxt", "prev"]));
-    expect(Buffer.byteLength(result!.stdout)).toBeLessThan(200);
+    expect(Buffer.byteLength(result!.stdout)).toBeLessThan(220);
   });
 
   it("deletes the removed node and dims the dummy", () => {
@@ -645,9 +663,11 @@ describe.skipIf(!PYTHON)("python grid tracer", () => {
         return res
 `;
     const { trace } = gridTrace(code, "spiralOrder", [[[1, 2, 3], [4, 5, 6], [7, 8, 9]]]);
-    const path = trace.frames.flatMap((frame, i) => (i > 0 && frame.current !== trace.frames[i - 1]!.current ? [frame.current] : []));
+    const shown = trace.frames.slice(0, -1);
+    const path = shown.flatMap((frame, i) => (i > 0 && frame.current !== shown[i - 1]!.current ? [frame.current] : []));
     expect(path).toEqual(["a0.0", "a0.1", "a0.2", "a1.2", "a2.2", "a2.1", "a2.0", "a1.0", "a1.1"]);
-    expect(Object.keys(trace.frames.at(-1)!.pointers)).toEqual(["top,j"]);
+    expect(Object.keys(shown.at(-1)!.pointers)).toEqual(["top,j"]);
+    expect(trace.frames.at(-1)!.pointers).toEqual({});
   });
 
   it("uses the last two tuple fields of heap entries and ignores grid copies", () => {
@@ -832,6 +852,28 @@ class Solution:
     expect(trace.frames.at(-1)!.visited).toEqual(["a0", "a1", "a3"]);
     expect(trace.frames.some((frame) => frame.frontier.includes("a3"))).toBe(true);
   });
+
+  it("keeps string nodes apart when their labels differ only by separators or after 12 characters", () => {
+    const code = `from collections import defaultdict
+class Solution:
+    def findItinerary(self, tickets: List[List[str]]) -> List[str]:
+        adj = defaultdict(list)
+        for a, b in tickets:
+            adj[a].append(b)
+        node = tickets[0][0]
+        route = [node]
+        while adj[node]:
+            node = adj[node].pop()
+            route.append(node)
+        return route
+`;
+    const labels = ["a b", "a_b", "a,b=c%20", "abcdefghijklX", "abcdefghijklY", "x\u{E000}0 y"];
+    const tickets = labels.slice(1).map((label, i) => [labels[i]!, label]);
+    const { trace, ret } = graphTrace(code, "findItinerary", [tickets], 0, { name: "tickets" });
+    expect(ret).toEqual(labels);
+    const visits = trace.frames.map((frame) => frame.pointers.node).filter((id, i, all) => id !== undefined && id !== all[i - 1]);
+    expect(visits).toEqual(["a0", "a1", "a2", "a3", "a4", "a5"]);
+  });
 });
 
 describe.skipIf(!PYTHON)("python grid tracer pairs", () => {
@@ -881,5 +923,754 @@ describe.skipIf(!PYTHON)("python grid tracer pairs", () => {
     expect(result!.ret).toBe(2);
     expect(trace.frames.at(-1)!.labels).toEqual({ "b0.0": "0", "b1.1": "0" });
     expect(trace.frames.flatMap((frame) => Object.values(frame.pointers)).every((id) => id.startsWith("b"))).toBe(true);
+  });
+});
+
+function tracebackOf(code: string, call: string, instrument: boolean): Array<[string, number]> {
+  const driver = `import traceback
+try:
+    ${call}
+except Exception as e:
+    print(json.dumps([[f.name, f.lineno] for f in traceback.extract_tb(e.__traceback__)]))
+`;
+  const file = join(dir, `tb-${Math.random().toString(36).slice(2)}.py`);
+  writeFileSync(file, `${PRELUDE}\n${instrument ? instrumentPython(code) : code}\n${driver}`);
+  const result = spawnSync("python3", [file], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(result.stderr);
+  return JSON.parse(result.stdout.trim().split("\n").at(-1)!) as Array<[string, number]>;
+}
+
+describe.skipIf(!PYTHON)("python tracer lifecycle", () => {
+  it("clears every pointer when the entry call returns", () => {
+    const grid = [[2, 1, 1], [1, 1, 0], [0, 1, 1]];
+    const oranges = gridTrace(ORANGES, "orangesRotting", [grid]);
+    expect(oranges.ret).toBe(4);
+    expect(oranges.trace.frames.some((frame) => frame.pointers["nr,nc"] !== undefined)).toBe(true);
+    expect(oranges.trace.frames.at(-1)!.pointers).toEqual({});
+    const kahn = `from collections import defaultdict
+class Solution:
+    def canFinish(self, numCourses: int, prerequisites: List[List[int]]) -> bool:
+        indeg = [0] * numCourses
+        for a, b in prerequisites:
+            indeg[a] += 1
+        for course in range(numCourses):
+            indeg[course] += 0
+        return True
+`;
+    const course = graphTrace(kahn, "canFinish", [3, [[1, 0], [2, 1]]], 1, { name: "prerequisites", count: 3 });
+    expect(course.trace.frames.some((frame) => frame.pointers.course !== undefined)).toBe(true);
+    expect(course.trace.frames.at(-1)!.pointers).toEqual({});
+    const [pre] = runCases(PRE, "order", [[T]], ["tree"]);
+    const tree = buildTrace(pre!.stdout, [treePane(T)]);
+    expect(tree.frames.some((frame) => frame.pointers.root !== undefined)).toBe(true);
+    expect(tree.frames.at(-1)!.pointers).toEqual({});
+  });
+
+  const recursions: Array<[string, string, unknown, Conv]> = [
+    [
+      "a nested tree walk",
+      `class Solution:
+    def depth(self, root: Optional[TreeNode], limit: int) -> int:
+        best = [0]
+        def dfs(n, d):
+            best[0] = d
+            dfs(n.left if n else None, d + 1)
+        sys.setrecursionlimit(limit)
+        try:
+            dfs(root, 0)
+        except RecursionError:
+            pass
+        sys.setrecursionlimit(1000)
+        return best[0]
+`,
+      [1, 2, 3, 4],
+      "tree",
+    ],
+    [
+      "a recursive method",
+      `class Solution:
+    def depth(self, root: Optional[TreeNode], limit: int) -> int:
+        self.best = 0
+        sys.setrecursionlimit(limit)
+        try:
+            self.go(root, 0)
+        except RecursionError:
+            pass
+        sys.setrecursionlimit(1000)
+        return self.best
+
+    def go(self, n, d):
+        self.best = d
+        self.go(n.left if n else None, d + 1)
+`,
+      [1, 2, 3, 4],
+      "tree",
+    ],
+    [
+      "a grid flood",
+      `class Solution:
+    def depth(self, grid: List[List[int]], limit: int) -> int:
+        best = [0]
+        def dfs(r, c, d):
+            best[0] = d
+            grid[r][c] = d % 3
+            seen = {(r, c)}
+            dfs(c, r, d + 1)
+        sys.setrecursionlimit(limit)
+        try:
+            dfs(0, 1, 0)
+        except RecursionError:
+            pass
+        sys.setrecursionlimit(1000)
+        return best[0]
+`,
+      [[0, 1], [1, 0]],
+      "raw",
+    ],
+  ];
+
+  it.each(recursions)("hits RecursionError at the untraced depth in %s", (_name, code, input, conv) => {
+    for (const limit of [120, 400]) {
+      const [untraced] = runCases(code, "depth", [[input, limit]], [conv, "raw"], false);
+      const [traced] = runCases(code, "depth", [[input, limit]], [conv, "raw"]);
+      expect(traceLines(traced!.stdout)).toHaveLength(1);
+      const gap = (untraced!.ret as number) - (traced!.ret as number);
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it("keeps the user's traceback and the driver's line numbers", () => {
+    const code = `class Solution:
+    def boom(self, root: Optional[TreeNode], n: int) -> int:
+        def dfs(node):
+            return 1 // node.val
+        return self.go(root, n) if n else dfs(root)
+
+    def go(self, root, n):
+        return self.boom(root, n - 1)
+`;
+    const call = "Solution().boom(mk_tree([0, 1, 2]), 2)";
+    const untraced = tracebackOf(code, call, false);
+    const traced = tracebackOf(code, call, true);
+    expect(untraced.map(([name]) => name)).toEqual(["<module>", "boom", "go", "boom", "go", "boom", "dfs"]);
+    expect(traced.slice(1)).toEqual(untraced.slice(1));
+    expect(traced[0]![0]).toBe("<module>");
+    expect(traced[0]![1] - untraced[0]![1]).toBeGreaterThanOrEqual(0);
+    expect(traced[0]![1] - untraced[0]![1]).toBeLessThanOrEqual(1);
+  });
+});
+
+describe.skipIf(!PYTHON)("python tracer overhead", () => {
+  const tokens = (result: CaseResult) => traceLines(result.stdout).flatMap((line) => line.split(" "));
+
+  it("keeps per-line cost flat with a large local deque of nodes", () => {
+    const code = `class Solution:
+    def walk(self, root: Optional[TreeNode], n: int) -> int:
+        nodes = deque([root] * n)
+        seen = set(range(n))
+        total = 0
+        for i in range(2000):
+            total += i
+        return total
+`;
+    const traced = instrumentPython(code).replace("BUDGET = 0.25", "BUDGET = 60");
+    expect(traced).toContain("BUDGET = 60");
+    const results = runCases(traced, "walk", [1, 1000, 1, 1000, 1, 1000].map((n) => [[1, 2, 3], n]), ["tree", "raw"], false);
+    for (const result of results) {
+      expect(result.ret).toBe(1999000);
+      expect(tokens(result)).toContain("&+0");
+      expect(tokens(result)).not.toContain("~");
+    }
+    const fastest = (n: number) => Math.min(...results.filter((_, i) => i % 2 === n).map((result) => result.seconds));
+    expect(fastest(1)).toBeLessThan(fastest(0) * 10);
+  });
+
+  it("halts tracing cleanly after the time budget", () => {
+    const code = `class Solution:
+    def walk(self, root: Optional[TreeNode]) -> int:
+        cur = root
+        for i in range(400):
+            time.sleep(0.002)
+            cur = cur.left if i % 2 else root
+        return cur.val
+`;
+    const [result] = runCases(code, "walk", [[[1, 2, 3]]], ["tree"]);
+    expect(result!.ret).toBe(2);
+    expect(result!.clean).toBe(true);
+    expect(tokens(result!).at(-1)).toBe("~");
+  });
+
+  it("stops tracing near a tight recursion limit and leaves the limit alone", () => {
+    const code = `class Solution:
+    def depth(self, root: Optional[TreeNode], limit: int) -> int:
+        if not limit:
+            return sys.getrecursionlimit()
+        sys.setrecursionlimit(limit)
+        def dfs(n):
+            if not n:
+                return 0
+            return 1 + dfs(n.left)
+        return dfs(root)
+`;
+    const skew = [0, ...Array.from({ length: 99 }, (_, i) => [i + 1, null]).flat()];
+    const limits = Array.from({ length: 16 }, (_, i) => 100 + i);
+    const raw = runCases(code, "depth", limits.map((limit) => [skew, limit]), ["tree", "raw"], false);
+    const first = raw.findIndex((result) => result.ret === 100);
+    expect(first).toBeGreaterThan(0);
+    const limit = limits[first]!;
+    const [traced, after] = runCases(code, "depth", [[skew, limit + 1], [[], 0]], ["tree", "raw"]);
+    expect(traced!.err).toBeNull();
+    expect(traced!.ret).toBe(100);
+    expect(tokens(traced!).at(-1)).toBe("~");
+    expect(after!.ret).toBe(limit + 1);
+  });
+
+  it("rescans a cached set whose members change at the same size", () => {
+    const code = `class Solution:
+    def swap(self, grid: List[List[int]]) -> int:
+        seen = {(r, c) for r in range(5) for c in range(5) if r + c < 8}
+        seen.remove((0, 0)); seen.add((4, 4))
+        return len(seen)
+`;
+    const grid = Array.from({ length: 5 }, () => [0, 0, 0, 0, 0]);
+    const { trace, ret } = gridTrace(code, "swap", [grid]);
+    expect(ret).toBe(24);
+    const last = trace.frames.at(-1)!.visited;
+    expect(last).toContain("a4.4");
+    expect(last).not.toContain("a0.0");
+  });
+});
+
+describe.skipIf(!PYTHON)("python tracer containers and visited", () => {
+  it("only dashes popped containers and shades node sets on trees", () => {
+    const code = `class Solution:
+    def levels(self, root: Optional[TreeNode]) -> int:
+        res = []
+        seen = set()
+        q = deque([root])
+        while q:
+            level = []
+            for _ in range(len(q)):
+                node = q.popleft()
+                seen.add(node)
+                level.append(node)
+                if node.left:
+                    q.append(node.left)
+                if node.right:
+                    q.append(node.right)
+            res.append(level)
+        return len(res)
+`;
+    const [result] = runCases(code, "levels", [[T]], ["tree"]);
+    const trace = buildTrace(result!.stdout, [treePane(T)]);
+    expect(Math.max(...trace.frames.map((frame) => frame.frontier.length))).toBe(3);
+    expect([...trace.frames.at(-1)!.visited].sort()).toEqual(["a0", "a1", "a2", "a3", "a4", "a6"]);
+  });
+
+  it("marks nodes visited when a pointer lands on them without reading val", () => {
+    const depth = `class Solution:
+    def maxDepth(self, root: Optional[TreeNode]) -> int:
+        if not root:
+            return 0
+        return 1 + max(self.maxDepth(root.left), self.maxDepth(root.right))
+`;
+    const [tree] = runCases(depth, "maxDepth", [[T]], ["tree"]);
+    expect(tree!.ret).toBe(3);
+    expect([...buildTrace(tree!.stdout, [treePane(T)]).frames.at(-1)!.visited].sort()).toEqual(["a0", "a1", "a2", "a3", "a4", "a6"]);
+    const [list] = runCases(REVERSE, "reverseList", [[[1, 2, 3]]], ["list"]);
+    expect([...buildTrace(list!.stdout, [listPane([1, 2, 3])]).frames.at(-1)!.visited].sort()).toEqual(["a0", "a1", "a2"]);
+  });
+
+  it("clears visited graph nodes when a backtracking set drops them", () => {
+    const code = `class Solution:
+    def allPathsSourceTarget(self, graph: List[List[int]]) -> List[List[int]]:
+        res = []
+        onpath = set()
+        def dfs(u, path):
+            onpath.add(u)
+            if u == len(graph) - 1:
+                res.append(path[:])
+            for v in graph[u]:
+                dfs(v, path + [v])
+            onpath.remove(u)
+        dfs(0, [0])
+        return res
+`;
+    const { trace, ret } = graphTrace(code, "allPathsSourceTarget", [[[1, 2], [3], [3], []]], 0, { name: "graph" });
+    expect(ret).toEqual([[0, 1, 3], [0, 2, 3]]);
+    expect(trace.frames.some((frame) => frame.visited.length === 3)).toBe(true);
+    expect(trace.frames.some((frame) => frame.visited.includes("a2") && !frame.visited.includes("a1"))).toBe(true);
+    expect(trace.frames.at(-1)!.visited).toEqual([]);
+  });
+
+  it("clears visited cells when backtracking unmarks and restores them", () => {
+    const code = `class Solution:
+    def exist(self, board: List[List[str]], word: str) -> bool:
+        R, C = len(board), len(board[0])
+        seen = set()
+        def bt(r, c, k):
+            if k == len(word):
+                return True
+            if r < 0 or c < 0 or r >= R or c >= C or (r, c) in seen or board[r][c] != word[k]:
+                return False
+            seen.add((r, c))
+            tmp, board[r][c] = board[r][c], "#"
+            found = bt(r + 1, c, k + 1) or bt(r, c + 1, k + 1)
+            board[r][c] = tmp
+            seen.discard((r, c))
+            return found
+        return bt(0, 0, 0)
+`;
+    const { trace, ret } = gridTrace(code, "exist", [[["A", "B"], ["C", "D"]], "ABD"]);
+    expect(ret).toBe(true);
+    expect(trace.frames.some((frame) => frame.visited.length === 3)).toBe(true);
+    expect(trace.frames.at(-1)!.visited).toEqual([]);
+  });
+
+  it("reads the cell out of (d, r, c) deque entries and nested heap entries", () => {
+    const bfs = `class Solution:
+    def nearestExit(self, maze: List[List[str]], entrance: List[int]) -> int:
+        R, C = len(maze), len(maze[0])
+        sr, sc = entrance
+        q = deque([(0, sr, sc)])
+        maze[sr][sc] = "+"
+        while q:
+            d, r, c = q.popleft()
+            for nr, nc in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                if 0 <= nr < R and 0 <= nc < C and maze[nr][nc] == ".":
+                    if nr in (0, R - 1) or nc in (0, C - 1):
+                        return d + 1
+                    maze[nr][nc] = "+"
+                    q.append((d + 1, nr, nc))
+        return -1
+`;
+    const maze = [["+", "+", ".", "+"], [".", ".", ".", "+"], ["+", "+", "+", "."]];
+    const { trace, ret } = gridTrace(bfs, "nearestExit", [maze, [1, 2]]);
+    expect(ret).toBe(1);
+    expect(trace.frames.find((frame) => frame.frontier.length > 0)!.frontier).toEqual(["a1.2"]);
+    const heap = `import heapq
+class Solution:
+    def minimumEffortPath(self, heights: List[List[int]]) -> int:
+        R, C = len(heights), len(heights[0])
+        pq = [(0, (0, 0))]
+        done = set()
+        while pq:
+            d, (r, c) = heapq.heappop(pq)
+            if (r, c) in done:
+                continue
+            done.add((r, c))
+            if (r, c) == (R - 1, C - 1):
+                return d
+            for nr, nc in ((r + 1, c), (r, c + 1)):
+                if nr < R and nc < C:
+                    heapq.heappush(pq, (max(d, abs(heights[nr][nc] - heights[r][c])), (nr, nc)))
+        return 0
+`;
+    const nested = gridTrace(heap, "minimumEffortPath", [[[1, 2], [3, 8]]]);
+    expect(nested.ret).toBe(5);
+    expect([...new Set(nested.trace.frames.flatMap((frame) => frame.frontier))].sort()).toEqual(["a0.0", "a0.1", "a1.0", "a1.1"]);
+  });
+
+  it("does not dash result lists or static cell lists", () => {
+    const transpose = `class Solution:
+    def transpose(self, matrix: List[List[int]]) -> List[List[int]]:
+        res = [[0] * len(matrix) for _ in range(len(matrix[0]))]
+        for i in range(len(matrix)):
+            for j in range(len(matrix[0])):
+                res[j][i] = matrix[i][j]
+        return res
+`;
+    const { trace } = gridTrace(transpose, "transpose", [[[1, 2, 3], [4, 5, 6]]]);
+    expect(trace.frames.every((frame) => frame.frontier.length === 0)).toBe(true);
+    expect(new Set(trace.frames.flatMap((frame) => Object.keys(frame.pointers)))).toEqual(new Set(["i,j"]));
+    const empties = `class Solution:
+    def fill(self, board: List[List[str]]) -> int:
+        empties = [(r, c) for r in range(len(board)) for c in range(len(board[0])) if board[r][c] == "."]
+        n = 0
+        for r, c in empties:
+            board[r][c] = "1"
+            n += 1
+        return n
+`;
+    const filled = gridTrace(empties, "fill", [[[".", "5"], ["3", "."]]]);
+    expect(filled.ret).toBe(2);
+    expect(filled.trace.frames.every((frame) => frame.frontier.length === 0)).toBe(true);
+  });
+
+  it("does not trace equal-length string lists as letter grids", () => {
+    const code = `class Solution:
+    def groupAnagrams(self, strs: List[str]) -> List[List[str]]:
+        for i in range(len(strs)):
+            strs[i] = "".join(sorted(strs[i]))
+        return [strs]
+`;
+    const [result] = runCases(code, "groupAnagrams", [[["eat", "tea"]]], ["raw"]);
+    expect(result!.ret).toEqual([["aet", "aet"]]);
+    expect(traceLines(result!.stdout).join("\n")).not.toMatch(/\d\.\d=/);
+  });
+
+  it("does not plot pairs that only index a dp table on the input grid", () => {
+    const code = `class Solution:
+    def maximalSquare(self, matrix: List[List[str]]) -> int:
+        m, n = len(matrix), len(matrix[0])
+        dp = [[0] * (n + 1) for _ in range(m + 1)]
+        best = 0
+        for i in range(1, m + 1):
+            for j in range(1, n + 1):
+                if matrix[i - 1][j - 1] == "1":
+                    dp[i][j] = min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]) + 1
+                    best = max(best, dp[i][j])
+        return best * best
+`;
+    const [result] = runCases(code, "maximalSquare", [[[["1", "1"], ["1", "1"]]]], ["raw"]);
+    expect(result!.ret).toBe(4);
+    expect(result!.stdout).not.toContain("@i:j");
+  });
+
+  it("shades the grid a seen set's pairs index", () => {
+    const code = `class Solution:
+    def countSubIslands(self, grid1: List[List[int]], grid2: List[List[int]]) -> int:
+        m, n = len(grid2), len(grid2[0])
+        seen = set()
+        def dfs(r, c):
+            if r < 0 or c < 0 or r >= m or c >= n or (r, c) in seen or grid2[r][c] == 0:
+                return True
+            seen.add((r, c))
+            ok = grid1[r][c] == 1
+            for nr, nc in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                ok = dfs(nr, nc) and ok
+            return ok
+        return sum(1 for r in range(m) for c in range(n) if grid2[r][c] and (r, c) not in seen and dfs(r, c))
+`;
+    const grid1 = [[1, 1], [0, 1]];
+    const grid2 = [[1, 0], [0, 1]];
+    const [result] = runCases(code, "countSubIslands", [[grid1, grid2]], ["raw", "raw"]);
+    expect(result!.ret).toBe(2);
+    const panes: Pane[] = [
+      { id: "a", title: "grid1", model: parseMatrix(grid1 as never, "grid1") },
+      { id: "b", title: "grid2", model: parseMatrix(grid2 as never, "grid2") },
+    ];
+    const trace = buildTrace(result!.stdout, panes);
+    expect([...trace.frames.at(-1)!.visited].sort()).toEqual(["b0.0", "b1.1"]);
+  });
+});
+
+describe.skipIf(!PYTHON)("python tracer grid limits", () => {
+  it("traces grids larger than the node limit", () => {
+    const rows = Array.from({ length: 12 }, () => Array.from({ length: 12 }, () => 0));
+    const code = `class Solution:
+    def mark(self, grid: List[List[int]]) -> None:
+        grid[11][11] = 7
+`;
+    const { trace } = gridTrace(code, "mark", [rows]);
+    expect(trace.frames.at(-1)!.labels["a11.11"]).toBe("7");
+  });
+
+  it("applies the final grid state after the trace is cut off", () => {
+    const rows = [[1, 2], [3, 4]];
+    const code = `class Solution:
+    def paint(self, grid: List[List[int]]) -> None:
+        n = 0
+        for _ in range(3000):
+            for r in range(len(grid)):
+                for c in range(len(grid[0])):
+                    n += grid[r][c]
+        for r in range(len(grid)):
+            for c in range(len(grid[0])):
+                grid[r][c] = 9
+`;
+    const { trace } = gridTrace(code, "paint", [rows]);
+    expect(trace.truncated).toBe(true);
+    expect(cellsOf(rows, trace)).toEqual([["9", "9"], ["9", "9"]]);
+  });
+});
+
+function runScript(code: string, driver: string): string {
+  const file = join(dir, `script-${Math.random().toString(36).slice(2)}.py`);
+  writeFileSync(file, `${PRELUDE}\n${instrumentPython(code)}\n${driver}`);
+  const result = spawnSync("python3", [file], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(result.stderr);
+  return result.stdout;
+}
+
+function reachable(frame: Trace["frames"][number], from: string): string[] {
+  const out: string[] = [];
+  const stack = [from];
+  for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
+    if (out.includes(id) || frame.topology.deleted.has(id)) continue;
+    out.push(id);
+    const links = frame.topology.links[id] ?? {};
+    stack.push(...[links.left, links.right, links.next].flatMap((next) => next ?? []));
+  }
+  return out;
+}
+
+describe.skipIf(!PYTHON)("python tracer argument mapping and pointer hygiene", () => {
+  it("keeps every node of a tree built inline from recursive calls", () => {
+    const code = `class Solution:
+    def clone(self, root: Optional[TreeNode]) -> Optional[TreeNode]:
+        def f(n):
+            return TreeNode(n.val, f(n.left), f(n.right)) if n else None
+        return f(root)
+`;
+    const input = [1, 2, 3, 4, 5, 6, 7];
+    const [result] = runCases(code, "clone", [[input]], ["tree"]);
+    expect(result!.ret).toEqual(input);
+    const last = buildTrace(result!.stdout, [treePane(input)]).frames.at(-1)!;
+    const kept = reachable(last, last.current!);
+    expect(kept).toHaveLength(7);
+    expect(kept.every((id) => id.startsWith("z"))).toBe(true);
+  });
+
+  it("maps Intersection of Two Linked Lists arguments onto the listA and listB panes", () => {
+    const code = `class Solution:
+    def getIntersectionNode(self, headA: ListNode, headB: ListNode) -> Optional[ListNode]:
+        a, b = headA, headB
+        while a is not b:
+            a = a.next if a else headB
+            b = b.next if b else headA
+        return a
+`;
+    const stdout = runScript(code, `
+a = mk_list([4, 1, 8, 4, 5])
+b = mk_list([5, 6, 1])
+b.next.next.next = a.next.next
+Solution().getIntersectionNode(a, b)
+`);
+    const panes = [listPane([4, 1, 8, 4, 5], "b", "listA"), listPane([5, 6, 1, 8, 4, 5], "c", "listB")];
+    const trace = buildTrace(stdout, panes);
+    expect(trace.frames[1]).toMatchObject({ current: "b0", pointers: { headA: "b0", headB: "c0" } });
+    expect(trace.frames.some((frame) => frame.pointers.b === "c1")).toBe(true);
+    const last = trace.frames.at(-1)!;
+    expect(last.current).toBe("b2");
+    expect(last.dimmed).not.toContain("b2");
+  });
+
+  it("finds the node Delete Node in a Linked List is given inside the head pane", () => {
+    const code = `class Solution:
+    def deleteNode(self, node):
+        node.val = node.next.val
+        node.next = node.next.next
+`;
+    const stdout = runScript(code, `
+head = mk_list([4, 5, 1, 9])
+Solution().deleteNode(head.next)
+`);
+    const frames = buildTrace(stdout, [listPane([4, 5, 1, 9])]).frames;
+    const last = frames.at(-1)!;
+    expect(last.labels.a1).toBe("1");
+    expect(last.labels.a0).toBeUndefined();
+    expect(reachable(last, "a0")).toEqual(["a0", "a1", "a3"]);
+    expect(frames.at(-2)!.pointers.node).toBe("a1");
+    expect(last.pointers).toEqual({});
+    expect([...last.topology.deleted]).toEqual(["a2"]);
+  });
+
+  it("removes pointers once they become None and when the call returns", () => {
+    const [reverse] = runCases(REVERSE, "reverseList", [[[1, 2, 3]]], ["list"]);
+    const frames = buildTrace(reverse!.stdout, [listPane([1, 2, 3])]).frames;
+    expect(frames.at(-2)!.pointers).toEqual({ head: "a0", prev: "a2" });
+    expect(frames.at(-1)!.pointers).toEqual({});
+    expect(frames.at(-1)!.current).toBe("a2");
+    const code = `class Solution:
+    def middleNode(self, head: Optional[ListNode]) -> Optional[ListNode]:
+        def go(h):
+            slow = fast = h
+            while fast and fast.next:
+                slow = slow.next
+                fast = fast.next.next
+            return slow
+        return go(head)
+`;
+    const [middle] = runCases(code, "middleNode", [[[1, 2, 3, 4, 5]]], ["list"]);
+    const end = buildTrace(middle!.stdout, [listPane([1, 2, 3, 4, 5])]).frames.at(-1)!;
+    expect(end.pointers).toEqual({});
+    expect(end.current).toBe("a2");
+  });
+
+  it("starts on the first structure argument", () => {
+    const [result] = runCases(MERGE, "mergeTwoLists", [[[1, 2, 4], [1, 3, 4]]], ["list", "list"]);
+    const trace = buildTrace(result!.stdout, [listPane([1, 2, 4], "a", "list1"), listPane([1, 3, 4], "b", "list2")]);
+    expect(trace.frames[1]).toMatchObject({ current: "a0", pointers: { list1: "a0", list2: "b0" } });
+  });
+
+  it("hides a loop target on the for header until the loop rebinds it", () => {
+    const code = `from collections import defaultdict
+class Solution:
+    def canFinish(self, numCourses: int, prerequisites: List[List[int]]) -> bool:
+        adj = defaultdict(list)
+        indeg = [0] * numCourses
+        for a, b in prerequisites:
+            adj[b].append(a)
+            indeg[a] += 1
+        q = deque(i for i in range(numCourses) if indeg[i] == 0)
+        taken = 0
+        while q:
+            course = q.popleft()
+            taken += 1
+            for nxt in adj[course]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0:
+                    q.append(nxt)
+        return taken == numCourses
+`;
+    const edges = [[1, 0], [2, 0], [3, 1], [3, 2]];
+    const { trace } = graphTrace(code, "canFinish", [4, edges], 1, { name: "prerequisites", count: 4 });
+    const adj: Record<string, string[]> = { b0: ["b1", "b2"], b1: ["b3"], b2: ["b3"], b3: [] };
+    for (const frame of trace.frames) {
+      const { course, nxt } = frame.pointers;
+      if (course !== undefined && nxt !== undefined) expect(adj[course]).toContain(nxt);
+    }
+    expect(trace.frames.at(-1)!.pointers.nxt).toBeUndefined();
+  });
+
+  it("does not treat indices into parallel per-edge lists as nodes", () => {
+    const code = `import heapq
+from collections import defaultdict
+class Solution:
+    def maxProbability(self, n: int, edges: List[List[int]], succProb: List[float], start_node: int, end_node: int) -> float:
+        graph = defaultdict(list)
+        for i, (a, b) in enumerate(edges):
+            graph[a].append((b, succProb[i]))
+            graph[b].append((a, succProb[i]))
+        best = [0.0] * n
+        best[start_node] = 1.0
+        heap = [(-1.0, start_node)]
+        while heap:
+            p, node = heapq.heappop(heap)
+            for nei, w in graph[node]:
+                if -p * w > best[nei]:
+                    best[nei] = -p * w
+                    heapq.heappush(heap, (p * w, nei))
+        return best[end_node]
+`;
+    const edges = [[0, 1], [1, 2], [0, 2], [2, 3], [3, 4], [1, 4]];
+    const { trace, ret } = graphTrace(code, "maxProbability", [5, edges, [0.5, 0.5, 0.2, 0.9, 0.9, 0.1], 0, 4], 1, { name: "edges", count: 5 });
+    expect(ret).toBeCloseTo(0.2025);
+    expect(trace.frames.some((frame) => frame.pointers.node !== undefined)).toBe(true);
+    expect(trace.frames.every((frame) => frame.pointers.i === undefined)).toBe(true);
+  });
+});
+
+describe.skipIf(!PYTHON)("python tracer data tracking", () => {
+  it("traces a string grid named like a matrix but not other string lists", () => {
+    const code = `class Solution:
+    def count(self, grid: List[str]) -> int:
+        m, n = len(grid), len(grid[0])
+        q = deque([(0, 0)])
+        seen = {(0, 0)}
+        while q:
+            r, c = q.popleft()
+            for nr, nc in ((r + 1, c), (r, c + 1)):
+                if nr < m and nc < n and grid[nr][nc] == "." and (nr, nc) not in seen:
+                    seen.add((nr, nc))
+                    q.append((nr, nc))
+        return len(seen)
+`;
+    const grid = ["..#", ".#.", "..."];
+    const [result] = runCases(code, "count", [[grid]], ["raw"]);
+    expect(result!.ret).toBe(6);
+    const trace = buildTrace(result!.stdout, [{ id: "a", title: "grid", model: parseMatrix(grid as never, "grid") }]);
+    expect(moves(trace, "r,c")[0]).toBe("a0.0");
+    expect([...trace.frames.at(-1)!.visited].sort()).toEqual(["a0.0", "a0.1", "a1.0", "a2.0", "a2.1", "a2.2"]);
+    const words = runCases(code.replace(/grid/g, "words"), "count", [[grid]], ["raw"])[0]!;
+    expect(words.stdout).toBe("");
+  });
+
+  it.each([
+    ["a row copy", "g = [row[:] for row in grid]"],
+    ["an alias", "g = grid"],
+    ["a shallow copy", "g = grid.copy()"],
+    ["a deep copy", "g = __import__('copy').deepcopy(grid)"],
+  ])("points at cells of the input grid through %s", (_name, copy) => {
+    const code = `class Solution:
+    def numIslands(self, grid: List[List[str]]) -> int:
+        ${copy}
+        m, n = len(g), len(g[0])
+        def dfs(r, c):
+            if r < 0 or c < 0 or r >= m or c >= n or g[r][c] != "1":
+                return
+            g[r][c] = "0"
+            dfs(r + 1, c); dfs(r - 1, c); dfs(r, c + 1); dfs(r, c - 1)
+        cnt = 0
+        for r in range(m):
+            for c in range(n):
+                if g[r][c] == "1":
+                    cnt += 1
+                    dfs(r, c)
+        return cnt
+`;
+    const { trace, ret } = gridTrace(code, "numIslands", [[["1", "1", "0"], ["0", "1", "0"], ["0", "0", "1"]]]);
+    expect(ret).toBe(2);
+    expect(moves(trace, "r,c")).toEqual(expect.arrayContaining(["a0.0", "a0.1", "a1.1", "a2.2"]));
+  });
+
+  it("keeps a 30x30 boolean visited matrix within the time budget", () => {
+    const code = `class Solution:
+    def maxAreaOfIsland(self, grid: List[List[int]]) -> int:
+        m, n = len(grid), len(grid[0])
+        seen = [[False] * n for _ in range(m)]
+        def dfs(r, c):
+            if r < 0 or c < 0 or r >= m or c >= n or seen[r][c] or grid[r][c] == 0:
+                return 0
+            seen[r][c] = True
+            return 1 + dfs(r + 1, c) + dfs(r - 1, c) + dfs(r, c + 1) + dfs(r, c - 1)
+        best = 0
+        for r in range(m):
+            for c in range(n):
+                best = max(best, dfs(r, c))
+        return best
+`;
+    const grid = Array.from({ length: 30 }, (_, r) => Array.from({ length: 30 }, (_, c) => ((r * 7 + c * 13) % 5 < 3 ? 1 : 0)));
+    const { trace } = gridTrace(code, "maxAreaOfIsland", [grid]);
+    expect(trace.truncated).toBe(false);
+    const ones = grid.flatMap((row, r) => row.flatMap((v, c) => (v ? [`a${r}.${c}`] : [])));
+    expect([...trace.frames.at(-1)!.visited].sort()).toEqual(ones.sort());
+  });
+
+  const NARY = `class Node:
+    def __init__(self, val=None, children=None):
+        self.val = val
+        self.children = children
+def mk(arr):
+    root = Node(arr[0], [])
+    q = deque([root]); i = 2
+    while q and i < len(arr):
+        p = q.popleft()
+        while i < len(arr) and arr[i] is not None:
+            c = Node(arr[i], []); p.children.append(c); q.append(c); i += 1
+        i += 1
+    return root
+class Solution:
+    def change(self, root: 'Node') -> 'Node':
+`;
+
+  it.each([
+    ["a swap through an alias", "        a = root.children\n        a[0], a[1] = a[1], a[0]", ["a2", "a1", "a3"]],
+    ["a pop through an alias", "        ch = root.children\n        ch.pop()", ["a1", "a2"]],
+    ["an in-place swap", "        root.children[0], root.children[1] = root.children[1], root.children[0]", ["a2", "a1", "a3"]],
+  ])("shows N-ary children changed by %s", (_name, body, children) => {
+    const input = [1, null, 3, 2, 4, null, 5, 6];
+    const stdout = runScript(`${NARY}${body}\n        y = 1\n        return root\n`, "Solution().change(mk(" + JSON.stringify(input).replace(/null/g, "None") + "))\n");
+    const trace = buildTrace(stdout, [{ id: "a", title: "root", model: parseNaryTree(input, "root", "a") }]);
+    expect(trace.frames.at(-1)!.topology.links.a0?.children).toEqual(children);
+  });
+
+  it("never deletes nodes a builder holds only on the call stack", () => {
+    const code = `class Solution:
+    def sortedArrayToBST(self, nums: List[int]) -> Optional[TreeNode]:
+        def go(lo, hi):
+            if lo > hi:
+                return None
+            m = (lo + hi) // 2
+            return TreeNode(nums[m], go(lo, m - 1), go(m + 1, hi))
+        return go(0, len(nums) - 1)
+`;
+    const [result] = runCases(code, "sortedArrayToBST", [[[1, 2, 3, 4, 5, 6, 7]]], ["raw"]);
+    expect(result!.ret).toEqual([4, 2, 6, 1, 3, 5, 7]);
+    const ops = traceLines(result!.stdout).join(" ");
+    expect(ops).toContain("^z");
+    expect(ops).not.toMatch(/!z/);
   });
 });

@@ -4,6 +4,7 @@ import {
   isSnapshotParam,
   type SnapshotParam,
 } from "../shared/protocol.js";
+import { OPAQUE_TYPE, parseSignature } from "../core/signature.js";
 
 export interface QuestionData {
   exampleTestcaseList: unknown;
@@ -14,6 +15,7 @@ export interface Question {
   cases: string[];
   lineCount: number | null;
   params?: SnapshotParam[];
+  manual?: boolean;
 }
 
 const EDIT_CACHE_PREFIX = "QD_TESTCASE_CACHE_";
@@ -44,17 +46,32 @@ function normalizeCase(text: string): string {
   return normalizeLines(text.trim().split(/\r?\n/));
 }
 
-export function parseMetaData(metaData: unknown): Pick<Question, "lineCount" | "params"> | null {
+function metaParams(value: unknown): SnapshotParam[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_SNAPSHOT_PARAMS) return null;
+  if (!value.every(isSnapshotParam)) return null;
+  return value.map(({ name, type }) => ({ name, type }));
+}
+
+function opaque(names: string[]): SnapshotParam[] {
+  return names.map((name) => ({ name, type: OPAQUE_TYPE }));
+}
+
+const NARY_NODE = /\bchildren\b/;
+
+export function parseMetaData(metaData: unknown): Pick<Question, "lineCount" | "params" | "manual"> | null {
   const meta = asObject(parseJson(metaData));
   if (!meta) return null;
-  if (meta.systemdesign === true) return { lineCount: 2 };
-  const params = meta.params;
-  if (!Array.isArray(params) || params.length === 0 || params.length > MAX_SNAPSHOT_PARAMS) return null;
-  if (!params.every(isSnapshotParam)) return null;
-  return {
-    lineCount: params.length,
-    params: params.map(({ name, type }) => ({ name, type })),
-  };
+  const params = metaParams(meta.params);
+  if (meta.systemdesign === true) return { lineCount: 2, params: opaque(["operations", "arguments"]) };
+  if (meta.database === true || meta.shell === true || meta.data === true) {
+    return { lineCount: params?.length ?? null, params: opaque(params?.map((param) => param.name) ?? ["input"]) };
+  }
+  if (!params) return null;
+  if (meta.manual === true && typeof meta.typescriptCustomType === "string") {
+    if (!NARY_NODE.test(meta.typescriptCustomType)) return { lineCount: params.length, params, manual: true };
+    return { lineCount: params.length, params: params.map((param) => ({ ...param, nary: true })) };
+  }
+  return { lineCount: params.length, params };
 }
 
 export function parseExampleCases(list: unknown): string[] {
@@ -72,7 +89,14 @@ export function parseQuestion(data: QuestionData): Question {
     lineCount: meta?.lineCount ?? null,
   };
   if (meta?.params) question.params = meta.params;
+  if (meta?.manual) question.manual = true;
   return question;
+}
+
+export function snapshotParams(question: Pick<Question, "lineCount" | "params" | "manual">, code: string, lang: string): SnapshotParam[] | undefined {
+  if (!question.manual) return question.params;
+  const signature = parseSignature(code, lang);
+  return signature && signature.params.length !== question.lineCount ? question.params : undefined;
 }
 
 export function questionFromNextData(nextData: unknown, slug: string): QuestionData | null {

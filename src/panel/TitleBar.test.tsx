@@ -69,6 +69,12 @@ describe("TitleBar kind picker", () => {
     expect(select.getAttribute("aria-label")).toBe("Structure to draw: Binary tree + Linked list");
   });
 
+  it("draws shrink as a minimize bar, not a dropdown caret", async () => {
+    await mount(undefined, ["binary-tree"]);
+    const shrink = container.querySelector("[aria-label='Shrink panel'] path");
+    expect(shrink?.getAttribute("d")).toMatch(/^M[\d.]+ [\d.]+h[\d.]+$/);
+  });
+
   it("puts the suggestion button right before the review link after the structure dropdown", async () => {
     await mount(undefined, ["binary-tree"]);
     await act(async () => {});
@@ -126,7 +132,7 @@ describe("TitleBar kind picker", () => {
   it("asks for a choice when nothing is detected", async () => {
     const { select, value } = await mount(undefined, [undefined]);
 
-    expect(value.textContent).toBe("Choose a structure");
+    expect(value.textContent).toBe("Structure");
     expect(select.options[0]?.textContent).toBe("Auto");
   });
 

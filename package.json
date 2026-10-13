@@ -1,12 +1,11 @@
 {
   "name": "graphy",
-  "version": "1.0.3",
+  "version": "2.0.0",
   "description": "Chrome extension that renders LeetCode custom test cases as interactive graphs.",
   "scripts": {
-    "preinstall": "node ./scripts/ensure-local-node-modules.mjs",
-    "postinstall": "node ./scripts/ensure-local-node-modules.mjs && node ./scripts/patch-rxjs-node.mjs",
-    "prebuild": "node ./scripts/ensure-local-node-modules.mjs --check && node ./scripts/patch-rxjs-node.mjs",
-    "pretest": "node ./scripts/ensure-local-node-modules.mjs --check && node ./scripts/patch-rxjs-node.mjs",
+    "postinstall": "node ./scripts/patch-rxjs-node.mjs",
+    "prebuild": "node ./scripts/patch-rxjs-node.mjs",
+    "pretest": "node ./scripts/patch-rxjs-node.mjs",
     "dev": "vite",
     "harness": "vite --config vite.harness.config.ts",
     "build": "vite build",

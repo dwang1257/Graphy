@@ -124,4 +124,14 @@ describe("CaseTabs", () => {
     tabs[3]?.dispatchEvent(event as unknown as Event);
     expect(event.defaultPrevented).toBe(false);
   });
+
+  it("rides the indicator on the top edge of the selected tab, clear of the panel corner", async () => {
+    for (const [name, value] of [["offsetLeft", 40], ["offsetTop", 0], ["offsetWidth", 52], ["offsetHeight", 28]] as const) {
+      Object.defineProperty(dom.HTMLElement.prototype, name, { configurable: true, get: () => value });
+    }
+    await mount(1);
+    const indicator = container.querySelector<HTMLElement>(".case-indicator")!;
+    expect(indicator.style.transform).toBe("translate(40px, 0px) scaleX(52)");
+    expect(container.querySelector(".case-pill-custom")).toBeNull();
+  });
 });
