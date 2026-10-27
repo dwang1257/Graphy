@@ -49,6 +49,7 @@ export interface GEdge {
   label?: string;
   role: EdgeRole;
   undirected?: boolean;
+  both?: boolean;
 }
 
 export interface MatrixCell {

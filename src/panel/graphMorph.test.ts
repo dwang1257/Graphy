@@ -1,80 +1,67 @@
 import { Window } from "happy-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { animateGraphMorph, createMorphGeneration } from "./graphMorph.js";
+import { parseDrawing, type Drawing } from "./drawing.js";
+import { GLIDE_MS, glide, nodeCenters } from "./graphMorph.js";
 
-describe("morph generation", () => {
-  it("invalidates an older morph when a newer frame starts", () => {
-    const generation = createMorphGeneration();
-    const first = generation.next();
-    const second = generation.next();
+function drawing(a0: [number, number], a1: [number, number]): Drawing {
+  const objects = [
+    { _gvid: 0, name: "a0", _draw_: [{ op: "E", rect: [...a0, 10, 10] }] },
+    { _gvid: 1, name: "a1", _draw_: [{ op: "P", points: [[a1[0] - 5, a1[1] - 5], [a1[0] + 5, a1[1] - 5], [a1[0] + 5, a1[1] + 5], [a1[0] - 5, a1[1] + 5]] }] },
+  ];
+  return parseDrawing(JSON.stringify({ bb: "0,0,100,100", objects }), { kind: "binary-tree", directed: true, nodes: [], edges: [], ranks: [] });
+}
 
-    expect(generation.isCurrent(first)).toBe(false);
-    expect(generation.isCurrent(second)).toBe(true);
+let root: Element;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  const dom = new Window();
+  Object.assign(dom, { setTimeout, clearTimeout });
+  vi.stubGlobal("window", dom);
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => setTimeout(() => fn(0), 16));
+  vi.stubGlobal("cancelAnimationFrame", (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+  root = dom.document.createElement("div") as unknown as Element;
+  root.innerHTML = `<svg><g class="node" data-graphy-title="a0"></g><g class="node" data-graphy-title="a1"></g><g class="edge"></g></svg>`;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const style = (selector: string): CSSStyleDeclaration => (root.querySelector(selector) as unknown as SVGGElement).style;
+
+describe("nodeCenters", () => {
+  it("reads node centers from ellipses and polygons in svg coordinates", () => {
+    expect([...nodeCenters(drawing([10, 20], [50, 60]))]).toEqual([["a0", [10, -20]], ["a1", [50, -60]]]);
   });
 });
 
-describe("animateGraphMorph", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
+describe("glide", () => {
+  it("starts moved nodes from their old place, fades edges in, then clears every inline style", () => {
+    glide(root, drawing([10, 20], [50, 60]), drawing([10, 20], [70, 60]));
+    expect(style('[data-graphy-title="a1"]').transform).toBe("translate(-20px, 0px)");
+    expect(style('[data-graphy-title="a0"]').transform).toBe("");
+    expect(style("g.edge").opacity).toBe("0");
+    vi.advanceTimersByTime(32);
+    expect(style('[data-graphy-title="a1"]').transform).toBe("translate(0px, 0px)");
+    expect(style('[data-graphy-title="a1"]').transition).toContain(`${GLIDE_MS}ms`);
+    vi.advanceTimersByTime(GLIDE_MS + 20);
+    expect(style('[data-graphy-title="a1"]').transform).toBe("");
+    expect(style("g.edge").opacity).toBe("");
   });
 
-  it("cancels pending animation timers instead of touching a detached tree", () => {
-    vi.useFakeTimers();
-    const dom = new Window();
-    vi.stubGlobal("window", dom);
-    vi.stubGlobal("document", dom.document);
-    const cancelRaf = vi.fn((id: number) => {
-      window.clearTimeout(id);
-    });
-    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-      return window.setTimeout(() => cb(0), 0) as unknown as number;
-    });
-    vi.stubGlobal("cancelAnimationFrame", cancelRaf);
-
-    const from = document.createElement("svg");
-    const to = document.createElement("svg");
-    const node = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    node.setAttribute("class", "node");
-    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    title.textContent = "a0";
-    const shape = document.createElementNS("http://www.w3.org/2000/svg", "ellipse");
-    shape.setAttribute("cx", "10");
-    shape.setAttribute("cy", "10");
-    node.append(title, shape);
-    to.append(node);
-
-    const { done, cancel } = animateGraphMorph({ fromRoot: from, toRoot: to });
-    cancel();
-    vi.runAllTimers();
-
-    expect(cancelRaf).toHaveBeenCalled();
-    return expect(done).resolves.toBeUndefined();
-  });
-});
-
-describe("morph ghosts", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
+  it("leaves the scene alone when nothing moved", () => {
+    glide(root, drawing([10, 20], [50, 60]), drawing([10, 20], [50, 60]));
+    expect(style("g.edge").opacity).toBe("");
   });
 
-  it("ghosts nodes that exist only in the previous layout", () => {
-    const dom = new Window();
-    vi.stubGlobal("window", dom);
-    vi.stubGlobal("requestAnimationFrame", () => 0);
-    vi.stubGlobal("cancelAnimationFrame", () => undefined);
-    const parser = new dom.DOMParser();
-    const svg = (ids: string[]) => parser.parseFromString(
-      `<svg xmlns="http://www.w3.org/2000/svg"><g class="graph">${ids.map((id) => `<g class="node" data-graphy-title="${id}"><ellipse cx="1" cy="1"/></g>`).join("")}</g></svg>`,
-      "image/svg+xml",
-    ).documentElement as unknown as Element;
-    const from = svg(["a0", "a1", "z0", "a1~", "t_a"]);
-    const to = svg(["a0", "t_b"]);
-    animateGraphMorph({ fromRoot: from, toRoot: to }).cancel();
-    const handle = animateGraphMorph({ fromRoot: from, toRoot: to });
-    expect([...to.querySelectorAll('[data-graphy-state="deleted"]')].map((el) => el.getAttribute("data-graphy-id"))).toEqual(["a1", "z0"]);
+  it("cancels pending frames and restores the scene", () => {
+    const handle = glide(root, drawing([10, 20], [50, 60]), drawing([30, 20], [50, 60]));
     handle.cancel();
-    expect(to.querySelectorAll('[data-graphy-state="deleted"]')).toHaveLength(0);
+    vi.advanceTimersByTime(1000);
+    expect(style('[data-graphy-title="a0"]').transform).toBe("");
+    expect(style("g.edge").opacity).toBe("");
   });
 });

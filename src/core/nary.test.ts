@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "../settings/schema.js";
 import { emitDot } from "./dot/emit.js";
 import { parseNaryTree } from "./parse/naryTree.js";
-import { initialTopology, layoutKeyOf, sceneModel } from "./scene.js";
+import { initialTopology, sceneModel } from "./scene.js";
 import { buildTrace, parseAutoLine } from "./trace.js";
 import { TRACE_SENTINEL } from "./traceWire.js";
 import type { Pane } from "./types.js";
@@ -29,11 +29,6 @@ describe("N-ary scene", () => {
     expect(model.ranks.map((rank) => rank.ids.join(","))).toEqual(["a1,a2,a3", "a4,a5"]);
     expect(emitDot(model, { layout: DEFAULT_SETTINGS.layout })).toContain('ordering="out"');
   });
-
-  it("keys the layout on the ordered visible children", () => {
-    const topology = initialTopology([pane()]);
-    expect(layoutKeyOf(topology)).toContain("a0:1:a1,a2,a3|a1:3:a4,a5|a2:2:");
-  });
 });
 
 describe("N-ary traces", () => {
@@ -51,7 +46,6 @@ describe("N-ary traces", () => {
     const last = trace.frames.at(-1)!;
 
     expect(last.topology.links.z0).toEqual({ children: ["z1", "z2"] });
-    expect(last.layoutKey).toContain("z0:1:z1,z2");
     expect(last.current).toBe("z0");
     expect(last.dimmed).toEqual(["a0", "a1", "a2", "a3", "a4", "a5"]);
     const panes = [pane()];

@@ -1,4 +1,4 @@
-import { cellId, childrenOf, initialTopology, kindOf, layoutKeyOf, visibleIds, type NodeKind, type SceneNode, type SceneTopology } from "./scene.js";
+import { cellId, childrenOf, initialTopology, kindOf, visibleIds, type NodeKind, type SceneNode, type SceneTopology } from "./scene.js";
 import { TRACE_SENTINEL, traceLines } from "./traceWire.js";
 import { graphLabel } from "./parse/graph.js";
 import type { Links, NodeLinks, Pane } from "./types.js";
@@ -8,7 +8,6 @@ const MAX_LABEL = 12;
 
 export interface TraceFrame {
   topology: SceneTopology;
-  layoutKey: string;
   labels: Readonly<Record<string, string>>;
   current?: string;
   pointers: Readonly<Record<string, string>>;
@@ -246,7 +245,6 @@ interface WorkTopology {
 
 class Player {
   private topology: SceneTopology;
-  private layoutKey: string;
   private labels: Record<string, string> = {};
   private current: string | undefined;
   private pointers: Record<string, string> = {};
@@ -265,12 +263,10 @@ class Player {
   private declared = false;
   private work: WorkTopology | null = null;
   private owned = { labels: false, pointers: false, visited: false, notes: new Set<string>() };
-  private layoutDirty = false;
   private changed = false;
 
   constructor(private readonly panes: readonly Pane[], initial: SceneTopology) {
     this.topology = initial;
-    this.layoutKey = layoutKeyOf(initial);
     for (const pane of panes) {
       if (pane.model.kind !== "graph") continue;
       for (const node of pane.model.nodes) {
@@ -282,16 +278,11 @@ class Player {
   }
 
   frame(): TraceFrame {
-    if (this.layoutDirty) {
-      this.layoutKey = layoutKeyOf(this.topology);
-      this.layoutDirty = false;
-    }
     this.owned = { labels: false, pointers: false, visited: false, notes: new Set() };
     this.work = null;
     this.changed = false;
     const frame: TraceFrame = {
       topology: this.topology,
-      layoutKey: this.layoutKey,
       labels: this.labels,
       pointers: this.pointers,
       visited: this.visited,
@@ -359,7 +350,6 @@ class Player {
   }
 
   private mutable(): WorkTopology {
-    this.layoutDirty = true;
     this.changed = true;
     if (this.work) return this.work;
     const work: WorkTopology = {

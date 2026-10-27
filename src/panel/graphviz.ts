@@ -2,23 +2,25 @@ export const LAYOUT_TIMEOUT_MS = 5000;
 export const LAYOUT_TIMEOUT_MESSAGE = "This graph took too long to lay out.";
 export const SUPERSEDED_MESSAGE = "A newer layout replaced this one.";
 
-export type LayoutReply = { svg: string } | { error: string };
+export type LayoutFormat = "svg" | "json";
+export type LayoutRequest = { dot: string; format: LayoutFormat };
+export type LayoutReply = { output: string } | { error: string };
 export type WorkerMessage = LayoutReply | { ready: true };
 
 export interface LayoutPort {
   onmessage: ((event: MessageEvent<WorkerMessage>) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
-  postMessage(dot: string): void;
+  postMessage(request: LayoutRequest): void;
   terminate(): void;
 }
 
 interface Job {
-  resolve: (svg: string) => void;
+  resolve: (output: string) => void;
   reject: (cause: Error) => void;
 }
 
 export interface LayoutClient {
-  layout(dot: string): Promise<string>;
+  layout(dot: string, format?: LayoutFormat): Promise<string>;
   warm(): void;
 }
 
@@ -56,7 +58,7 @@ export function createLayoutClient(spawn: () => LayoutPort, timeoutMs = LAYOUT_T
     clearTimeout(timer);
     running = null;
     if (!job) return;
-    if ("svg" in reply) job.resolve(reply.svg);
+    if ("output" in reply) job.resolve(reply.output);
     else job.reject(new Error(reply.error));
   };
 
@@ -81,12 +83,12 @@ export function createLayoutClient(spawn: () => LayoutPort, timeoutMs = LAYOUT_T
   };
 
   return {
-    layout(dot) {
+    layout(dot, format = "svg") {
       if (running) supersede();
       return new Promise((resolve, reject) => {
         running = { resolve, reject };
         try {
-          connect().postMessage(dot);
+          connect().postMessage({ dot, format });
           if (ready) arm();
         } catch (cause) {
           abandon(cause instanceof Error ? cause.message : String(cause));
@@ -101,8 +103,8 @@ export function createLayoutClient(spawn: () => LayoutPort, timeoutMs = LAYOUT_T
 
 const client = createLayoutClient(() => new Worker(new URL("./graphviz.worker.ts", import.meta.url), { type: "module" }));
 
-export function layout(dot: string): Promise<string> {
-  return client.layout(dot);
+export function layout(dot: string, format: LayoutFormat = "svg"): Promise<string> {
+  return client.layout(dot, format);
 }
 
 export function preload(): void {

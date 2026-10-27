@@ -1,120 +1,20 @@
-import { IMAGE_TONE_ATTR, NODE_OUTLINE, imageToneFromInk } from "./imageInk.js";
+import type { Point, Prim } from "./drawing.js";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-const PATTERN_ID = "graphy-node-bg";
-const PATTERN_FILL = `url(#${PATTERN_ID})`;
-const SHAPE_SELECTOR = "ellipse, polygon, circle, rect";
+export const NODE_PATTERN_ID = "graphy-node-bg";
+export const NODE_PATTERN_FILL = `url(#${NODE_PATTERN_ID})`;
 const MIN_RADIUS = 4;
 const MIN_EXTENT = 8;
 
-export function applyNodeBackgroundImage(svgRoot: Element, imageUrl: string, ink?: string): void {
-  const doc = svgRoot.ownerDocument!;
-  const defs = ensureDefs(svgRoot, doc);
-  const existing = defs.querySelector(`#${PATTERN_ID}`);
-  if (existing?.querySelector("image")?.getAttribute("href") !== imageUrl) {
-    existing?.remove();
-    defs.appendChild(buildPattern(doc, imageUrl));
-  }
-
-  for (const node of svgRoot.querySelectorAll("g.node")) {
-    for (const shape of node.querySelectorAll(SHAPE_SELECTOR)) {
-      if (!isPaintableNodeShape(shape)) continue;
-      shape.setAttribute("fill", PATTERN_FILL);
-      shape.setAttribute("stroke", NODE_OUTLINE);
-    }
-  }
-
-  if (ink) {
-    svgRoot.setAttribute(IMAGE_TONE_ATTR, imageToneFromInk(ink));
-    for (const label of svgRoot.querySelectorAll("text")) {
-      label.setAttribute("fill", ink);
-    }
-  } else {
-    svgRoot.removeAttribute(IMAGE_TONE_ATTR);
-  }
+function extent(points: readonly Point[]): number {
+  if (points.length === 0) return 0;
+  const xs = points.map(([x]) => x);
+  const ys = points.map(([, y]) => y);
+  return Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
 }
 
-export function clearNodeBackgroundImage(svgRoot: Element): void {
-  svgRoot.querySelector(`:scope > defs > #${PATTERN_ID}`)?.remove();
-  svgRoot.removeAttribute(IMAGE_TONE_ATTR);
-}
-
-function ensureDefs(svgRoot: Element, doc: Document): Element {
-  let defs = svgRoot.querySelector(":scope > defs");
-  if (defs) return defs;
-  defs = doc.createElementNS(SVG_NS, "defs");
-  svgRoot.insertBefore(defs, svgRoot.firstChild);
-  return defs;
-}
-
-function buildPattern(doc: Document, imageUrl: string): Element {
-  const pattern = doc.createElementNS(SVG_NS, "pattern");
-  pattern.setAttribute("id", PATTERN_ID);
-  pattern.setAttribute("patternUnits", "objectBoundingBox");
-  pattern.setAttribute("patternContentUnits", "objectBoundingBox");
-  pattern.setAttribute("width", "1");
-  pattern.setAttribute("height", "1");
-
-  const image = doc.createElementNS(SVG_NS, "image");
-  image.setAttribute("href", imageUrl);
-  image.setAttribute("width", "1");
-  image.setAttribute("height", "1");
-  image.setAttribute("preserveAspectRatio", "xMidYMid slice");
-  pattern.appendChild(image);
-
-  const scrim = doc.createElementNS(SVG_NS, "rect");
-  scrim.setAttribute("width", "1");
-  scrim.setAttribute("height", "1");
-  scrim.setAttribute("fill", "#000000");
-  scrim.setAttribute("opacity", "0.22");
-  pattern.appendChild(scrim);
-
-  return pattern;
-}
-
-function isPaintableNodeShape(shape: Element): boolean {
-  const fill = shape.getAttribute("fill");
+export function isPaintableNodeShape(prim: Prim, fill: string): boolean {
   if (!fill || fill === "none") return false;
-  if (fill === PATTERN_FILL) return true;
-
-  const tag = shape.tagName.toLowerCase();
-  if (tag === "ellipse" || tag === "circle") {
-    const rx = parseFloat(shape.getAttribute("rx") ?? shape.getAttribute("r") ?? "0");
-    const ry = parseFloat(shape.getAttribute("ry") ?? shape.getAttribute("r") ?? "0");
-    return rx >= MIN_RADIUS && ry >= MIN_RADIUS;
-  }
-
-  if (tag === "rect") {
-    const width = parseFloat(shape.getAttribute("width") ?? "0");
-    const height = parseFloat(shape.getAttribute("height") ?? "0");
-    return width >= MIN_EXTENT && height >= MIN_EXTENT;
-  }
-
-  if (tag === "polygon") {
-    return polygonExtent(shape.getAttribute("points") ?? "") >= MIN_EXTENT;
-  }
-
+  if (prim.kind === "ellipse") return prim.rx >= MIN_RADIUS && prim.ry >= MIN_RADIUS;
+  if (prim.kind === "polygon") return extent(prim.points) >= MIN_EXTENT;
   return false;
-}
-
-function polygonExtent(points: string): number {
-  const nums = points
-    .trim()
-    .split(/[\s,]+/)
-    .map(Number)
-    .filter((n) => Number.isFinite(n));
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (let i = 0; i + 1 < nums.length; i += 2) {
-    const x = nums[i]!;
-    const y = nums[i + 1]!;
-    minX = Math.min(minX, x);
-    maxX = Math.max(maxX, x);
-    minY = Math.min(minY, y);
-    maxY = Math.max(maxY, y);
-  }
-  if (!Number.isFinite(minX)) return 0;
-  return Math.max(maxX - minX, maxY - minY);
 }

@@ -1,7 +1,6 @@
-import { isPaintRole, roleOfPlaceholder, type PaintColors } from "../core/dot/paintRoles.js";
+import { roleOfPlaceholder, type PaintColors, type PaintRole } from "../core/dot/paintRoles.js";
 import { THEME_COLORS, rootFillFor, type Palette, type Theme } from "../settings/schema.js";
 import { contrastInkFromCss } from "./imageInk.js";
-import { applyNodeBackgroundImage, clearNodeBackgroundImage } from "./nodeBackground.js";
 
 export interface NodeImagePaint {
   url: string;
@@ -13,7 +12,6 @@ export interface SvgPaint {
   nodeImage: NodeImagePaint | null;
 }
 
-const PAINT_ATTRS = ["fill", "stroke"] as const;
 const SAFE_COLOR = /^(?:#[0-9a-f]{3,8}|[a-z]+|(?:rgb|hsl|oklch|oklab|lab|lch|hwb)a?\([0-9a-z\s.,%/+-]*\))$/i;
 const FALLBACK_COLOR = "#000000";
 
@@ -51,23 +49,13 @@ export function svgPaint(theme: Theme, palette: Palette, nodeImageUrl: string | 
   };
 }
 
-export function tagPaintRoles(element: Element): void {
-  for (const attr of PAINT_ATTRS) {
-    const role = roleOfPlaceholder(element.getAttribute(attr));
-    if (role) element.setAttribute(`data-graphy-${attr}`, role);
-  }
+export interface ResolvedColor {
+  value: string;
+  role: PaintRole | undefined;
 }
 
-export function paintSvg(svgRoot: Element, paint: SvgPaint): void {
-  for (const attr of PAINT_ATTRS) {
-    const marker = `data-graphy-${attr}`;
-    for (const element of svgRoot.querySelectorAll(`[${marker}]`)) {
-      const role = element.getAttribute(marker);
-      if (!isPaintRole(role)) continue;
-      const color = paint.colors[role];
-      if (element.getAttribute(attr) !== color) element.setAttribute(attr, color);
-    }
-  }
-  if (paint.nodeImage) applyNodeBackgroundImage(svgRoot, paint.nodeImage.url, paint.nodeImage.ink);
-  else clearNodeBackgroundImage(svgRoot);
+export function resolveColor(color: string, paint: SvgPaint, swap?: (role: PaintRole) => PaintRole): ResolvedColor {
+  const placeholder = roleOfPlaceholder(color);
+  const role = placeholder && swap ? swap(placeholder) : placeholder;
+  return { value: role ? paint.colors[role] : color, role };
 }

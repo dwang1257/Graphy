@@ -5,7 +5,7 @@ import { parseLinkedLists } from "./parse/linkedList.js";
 import { parseGraph } from "./parse/graph.js";
 import { parseMatrix } from "./parse/matrix.js";
 import { parseRandomList } from "./parse/randomList.js";
-import { initialTopology, layoutKeyOf, sceneModel, type SceneTopology } from "./scene.js";
+import { initialTopology, sceneModel, type SceneTopology } from "./scene.js";
 import type { GraphModel, Links, Pane } from "./types.js";
 
 const opts = { showTerminal: true, showNullChildren: false };
@@ -207,18 +207,6 @@ describe("sceneModel grids and empties", () => {
   });
 });
 
-describe("layoutKeyOf", () => {
-  it("changes with structure but not with frame labels", () => {
-    const pane = treePane([1, 2, 3]);
-    const base = initialTopology([pane]);
-    expect(layoutKeyOf(edit(base, {}))).toBe(layoutKeyOf(base));
-    expect(layoutKeyOf(edit(base, { links: { a0: { left: "a1" } } }))).not.toBe(layoutKeyOf(base));
-    expect(layoutKeyOf(edit(base, { deleted: ["a2"], links: { a0: { left: "a1" } } }))).toBe(
-      layoutKeyOf(edit(base, { deleted: ["a2"] })),
-    );
-  });
-});
-
 describe("graph scenes", () => {
   it("copies graph nodes and edges and lays undirected graphs out with neato", () => {
     const pane: Pane = { id: "a", title: "edges", model: parseGraph([[0, 1], [1, 2]], "a", { name: "edges" }) };
@@ -268,11 +256,5 @@ describe("random pointer list scenes", () => {
     expect(sceneModel([self], topology, opts).edges.filter((e) => e.role === "random").map((e) => `${e.from}>${e.to}`)).toEqual(["a0>a1", "a1>a1"]);
     const hidden = { ...topology, deleted: new Set(["a1"]) };
     expect(sceneModel([self], hidden, opts).edges.some((e) => e.role === "random")).toBe(false);
-  });
-
-  it("changes the layout key when a random link moves", () => {
-    const topology = initialTopology([pane]);
-    expect(layoutKeyOf(edit(topology, { links: { a4: { random: "a0" } } }))).not.toBe(layoutKeyOf(topology));
-    expect(layoutKeyOf(initialTopology([listPane([1, 2])]))).not.toContain("~");
   });
 });

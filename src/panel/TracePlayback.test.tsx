@@ -29,7 +29,6 @@ afterEach(() => {
 function frame(patch: Partial<TraceFrame>): TraceFrame {
   return {
     topology: initialTopology([]),
-    layoutKey: "",
     labels: {},
     pointers: {},
     visited: [],
@@ -171,5 +170,44 @@ describe("TracePlayback", () => {
     });
     press(document.body as unknown as Element, " ");
     expect(onPlayingChange).not.toHaveBeenCalled();
+  });
+
+  it("advances one step per tick only once the next step's layout is ready", async () => {
+    vi.useFakeTimers();
+    Object.assign(dom, { setTimeout, clearTimeout });
+    try {
+      const onIndexChange = vi.fn();
+      const onPlayingChange = vi.fn();
+      const play = async (ready: boolean): Promise<void> => {
+        await act(async () => {
+          render(<TracePlayback frames={frames} index={0} isReady={() => ready} playing onIndexChange={onIndexChange} onPlayingChange={onPlayingChange} />, container);
+        });
+      };
+      await play(false);
+      vi.advanceTimersByTime(5000);
+      expect(onIndexChange).not.toHaveBeenCalled();
+      await play(true);
+      vi.advanceTimersByTime(649);
+      expect(onIndexChange).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onIndexChange.mock.calls).toEqual([[1]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops playing after the last step", async () => {
+    vi.useFakeTimers();
+    Object.assign(dom, { setTimeout, clearTimeout });
+    try {
+      const onPlayingChange = vi.fn();
+      await act(async () => {
+        render(<TracePlayback frames={frames} index={2} playing onIndexChange={vi.fn()} onPlayingChange={onPlayingChange} />, container);
+      });
+      vi.advanceTimersByTime(650);
+      expect(onPlayingChange).toHaveBeenLastCalledWith(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

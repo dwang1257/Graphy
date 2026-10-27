@@ -68,8 +68,12 @@
   fill: var(--color-accent-ink) !important;
 }
 
-.viewport svg g.node[data-graphy-state="deleted"] {
-  opacity: 0.55;
+.viewport svg :is(g.node, g.edge) {
+  transition: opacity 160ms ease-out;
+}
+
+.viewport svg [data-graphy-hidden] {
+  opacity: 0;
   pointer-events: none;
 }
 

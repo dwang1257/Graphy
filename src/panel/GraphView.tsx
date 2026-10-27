@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { JSX } from "preact";
 import type { TraceFrame } from "../core/trace.js";
-import { animateGraphMorph, createMorphGeneration } from "./graphMorph.js";
+import type { Drawing } from "./drawing.js";
+import { glide, type GlideHandle } from "./graphMorph.js";
 import { memo } from "./memo.js";
-import { paintSvg, tagPaintRoles, type SvgPaint } from "./svgPaint.js";
-import { applyTraceOverlay, clearTraceOverlay, refreshTraceTones } from "./traceOverlay.js";
-import { tidySvg, XLINK_NS } from "./svgTidy.js";
+import { SceneSvg } from "./SceneSvg.js";
+import type { SvgPaint } from "./svgPaint.js";
+import type { SceneVisibility } from "./traceOverlay.js";
 import { pointerDragHandler } from "./usePointerDrag.js";
 import { normalizeWheelDelta, zoomAtPoint, type View } from "./zoom.js";
 import "./trace.css";
@@ -14,50 +15,12 @@ export const GESTURE_IDLE_MS = 150;
 export const GESTURE_CLASS = "is-gesturing";
 
 interface Props {
-  svg: string;
+  drawing: Drawing;
   fitKey: string;
   paint: SvgPaint;
+  visibility?: SceneVisibility | null;
   traceFrame?: TraceFrame | null;
-  morphFromSvg?: string | null;
   label?: string;
-}
-
-function prepareSvg(svg: string): Element | null {
-  const document = new DOMParser().parseFromString(svg, "image/svg+xml");
-  if (document.querySelector("parsererror")) return null;
-
-  for (const script of document.querySelectorAll("script")) script.remove();
-  for (const element of document.querySelectorAll("*")) {
-    for (const attribute of [...element.attributes]) {
-      if (attribute.name.toLowerCase().startsWith("on")) {
-        element.removeAttribute(attribute.name);
-      }
-    }
-    tagPaintRoles(element);
-  }
-
-  for (const anchor of document.querySelectorAll("a")) {
-    const href =
-      anchor.getAttribute("href") ||
-      anchor.getAttribute("xlink:href") ||
-      anchor.getAttributeNS(XLINK_NS, "href");
-    if (href && href.startsWith("graphy://")) {
-      anchor.setAttribute("data-graphy-href", href);
-      anchor.removeAttribute("href");
-      anchor.removeAttribute("xlink:href");
-      anchor.removeAttributeNS(XLINK_NS, "href");
-    }
-  }
-
-  tidySvg(document.documentElement);
-  return document.documentElement;
-}
-
-function overlay(root: Element, frame: TraceFrame | null, paint: SvgPaint): void {
-  if (frame) applyTraceOverlay(root, frame);
-  else clearTraceOverlay(root);
-  paintSvg(root, paint);
-  refreshTraceTones(root);
 }
 
 interface Bounds {
@@ -92,7 +55,7 @@ function viewTransform({ x, y, scale }: View): string {
   return `translate(${x}px, ${y}px) scale(${scale})`;
 }
 
-function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = null, label = "Graph" }: Props): JSX.Element {
+function GraphViewImpl({ drawing, fitKey, paint, visibility = null, traceFrame = null, label = "Graph" }: Props): JSX.Element {
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -101,25 +64,8 @@ function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = n
   const resizeFrame = useRef<number | null>(null);
   const gestureTimer = useRef<number | undefined>(undefined);
   const userMoved = useRef(false);
-  const morphGeneration = useRef(createMorphGeneration());
-  const latestPaint = useRef(paint);
-  latestPaint.current = paint;
-
-  const prepared = useMemo(() => prepareSvg(svg), [svg]);
-  const fromRoot = useMemo(
-    () => (morphFromSvg ? prepareSvg(morphFromSvg) : null),
-    [morphFromSvg],
-  );
-
-  useLayoutEffect(() => {
-    const el = viewport.current;
-    if (!el) return;
-    if (!prepared) {
-      el.replaceChildren();
-      return;
-    }
-    el.replaceChildren(el.ownerDocument.adoptNode(prepared));
-  }, [prepared]);
+  const shownDrawing = useRef<{ drawing: Drawing; fitKey: string } | null>(null);
+  const gliding = useRef<GlideHandle | null>(null);
 
   const liveSvg = (): Element | null => viewport.current?.querySelector("svg") ?? null;
 
@@ -194,16 +140,10 @@ function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = n
 
   const fittedKey = useRef("");
   useLayoutEffect(() => {
-    if (!prepared || fittedKey.current === fitKey) return;
+    if (fittedKey.current === fitKey) return;
     fittedKey.current = fitKey;
     fit();
-  }, [fitKey, prepared]);
-
-  const settleOverlay = (root: Element, frame: TraceFrame | null): void => {
-    overlay(root, frame, latestPaint.current);
-    if (!userMoved.current && overflows()) fit(view.current.scale);
-    root.parentNode?.append(root);
-  };
+  }, [fitKey, drawing]);
 
   useEffect(() => {
     const el = stage.current;
@@ -226,37 +166,19 @@ function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = n
   }, []);
 
   useLayoutEffect(() => {
-    const root = liveSvg();
-    if (!root) return;
-    paintSvg(root, paint);
-    refreshTraceTones(root);
-  }, [prepared, paint]);
+    if (!userMoved.current && overflows()) fit(view.current.scale);
+  }, [drawing, visibility, traceFrame]);
 
   useLayoutEffect(() => {
-    const generation = morphGeneration.current.next();
+    const previous = shownDrawing.current;
+    shownDrawing.current = { drawing, fitKey };
     const root = liveSvg();
-    if (!root) return () => { morphGeneration.current.next(); };
+    if (!root || !previous || previous.drawing === drawing || previous.fitKey !== fitKey) return;
+    gliding.current?.cancel();
+    gliding.current = glide(root, previous.drawing, drawing);
+  }, [drawing]);
 
-    if (fromRoot) {
-      const frame = traceFrame;
-      paintSvg(fromRoot, latestPaint.current);
-      const handle = animateGraphMorph({ fromRoot, toRoot: root });
-      void handle.done.finally(() => {
-        if (!morphGeneration.current.isCurrent(generation)) return;
-        const live = liveSvg();
-        if (live) settleOverlay(live, frame);
-      });
-      return () => {
-        handle.cancel();
-        morphGeneration.current.next();
-      };
-    }
-
-    settleOverlay(root, traceFrame);
-    return () => {
-      morphGeneration.current.next();
-    };
-  }, [prepared, fromRoot, traceFrame]);
+  useEffect(() => () => gliding.current?.cancel(), []);
 
   useEffect(() => {
     const el = stage.current;
@@ -294,7 +216,9 @@ function GraphViewImpl({ svg, fitKey, paint, traceFrame = null, morphFromSvg = n
   return (
     <div class="stage" ref={stage} role="img" aria-label={label}>
       <div class="canvas" ref={canvas} onPointerDown={onPointerDown}>
-        <div class="viewport" ref={viewport} />
+        <div class="viewport" ref={viewport}>
+          <SceneSvg drawing={drawing} visibility={visibility} frame={traceFrame} paint={paint} />
+        </div>
       </div>
     </div>
   );

@@ -91,9 +91,22 @@ describe("emitDot", () => {
 
   it("keeps loose edges out of the ranking and orders tree children", () => {
     const loose = { from: "z0", to: "a2", role: "normal" as const, constraint: false as const };
-    expect(emitDot(model({ edges: [loose] }), options)).toContain('"z0" -> "a2" [constraint="false"]');
+    expect(emitDot(model({ edges: [loose] }), options)).toContain('"z0" -> "a2" [id="s:z0>a2", constraint="false"]');
     expect(emitDot(model({ kind: "binary-tree" }), options)).toContain('ordering="out"');
     expect(emitDot(model({}), options)).not.toContain("ordering");
+  });
+
+  it("gives every edge a stable unique id and draws merged pointers with both arrowheads", () => {
+    const edges = [
+      { from: "a0", to: "a1", role: "normal" as const, both: true },
+      { from: "a0", to: "a1", role: "normal" as const },
+      { from: "a0", to: "a1", role: "random" as const },
+    ];
+    const dot = emitDot(model({ edges }), options);
+    expect(dot).toContain('"a0" -> "a1" [id="s:a0>a1", dir="both"]');
+    expect(dot).toContain('"a0" -> "a1" [id="s:a0>a1#1"]');
+    expect(dot).toContain('"a0" -> "a1" [id="r:a0>a1", ');
+    expect(emitDot(model({ edges }), { layout: { ...DEFAULT_SETTINGS.layout, showArrowheads: false } })).not.toContain('dir="both"');
   });
 });
 
@@ -107,7 +120,7 @@ describe("graph edges", () => {
     }), options);
 
     expect(dot).toContain('layout="neato", overlap="false", pack="true"');
-    expect(dot).toContain('"a0" -> "a1" [label="4", dir="none"]');
+    expect(dot).toContain('"a0" -> "a1" [id="s:a0>a1", label="4", dir="none"]');
   });
 
   it("pads the weights of reciprocal and parallel edges so they do not run together", () => {
@@ -121,9 +134,9 @@ describe("graph edges", () => {
       ],
     }), options);
 
-    expect(dot).toContain('"a0" -> "a1" [label=" 7 "]');
-    expect(dot).toContain('"a1" -> "a0" [label=" 49 "]');
-    expect(dot).toContain('"a1" -> "a2" [label="3"]');
+    expect(dot).toContain('"a0" -> "a1" [id="s:a0>a1", label=" 7 "]');
+    expect(dot).toContain('"a1" -> "a0" [id="s:a1>a0", label=" 49 "]');
+    expect(dot).toContain('"a1" -> "a2" [id="s:a1>a2", label="3"]');
   });
 
   it("draws random links as light dashed loose edges with self loops on top", () => {
@@ -137,7 +150,7 @@ describe("graph edges", () => {
     }), options);
 
     const random = `color="${PLACEHOLDER.terminal}", style="dashed", penwidth=1, arrowsize=0.55, constraint="false"`;
-    expect(dot).toContain(`"a1" -> "a0" [${random}];`);
-    expect(dot).toContain(`"a1" -> "a1" [${random}, tailport="n", headport="n"];`);
+    expect(dot).toContain(`"a1" -> "a0" [id="r:a1>a0", ${random}];`);
+    expect(dot).toContain(`"a1" -> "a1" [id="r:a1>a1", ${random}, tailport="n", headport="n"];`);
   });
 });

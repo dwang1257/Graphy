@@ -7,16 +7,25 @@ import { PLACEHOLDER } from "../core/dot/paintRoles.js";
 import { initialTopology } from "../core/scene.js";
 import type { TraceFrame } from "../core/trace.js";
 import { DEFAULT_SETTINGS, THEME_COLORS } from "../settings/schema.js";
+import { parseDrawing, type Drawing } from "./drawing.js";
 import { GESTURE_CLASS, GESTURE_IDLE_MS, GraphView } from "./GraphView.js";
 import { svgPaint, type SvgPaint } from "./svgPaint.js";
 
-const SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><g class="graph">
-<g class="node"><title>a0</title><ellipse cx="20" cy="-30" rx="20" ry="20" fill="${PLACEHOLDER.nodeFill}" stroke="${PLACEHOLDER.nodeStroke}"/><text fill="${PLACEHOLDER.nodeInk}" onclick="alert(1)">1</text></g>
-</g></svg>`;
+function drawingOf(width: number, height: number): Drawing {
+  const objects = [{
+    _gvid: 0,
+    name: "a0",
+    _draw_: [{ op: "c", color: PLACEHOLDER.nodeStroke }, { op: "C", color: PLACEHOLDER.nodeFill }, { op: "E", rect: [20, 30, 20, 20] }],
+    _ldraw_: [{ op: "c", color: PLACEHOLDER.nodeInk }, { op: "T", pt: [20, 30], align: "c", text: "1" }],
+  }];
+  const page = [[0, 0], [0, height], [width, height], [width, 0]];
+  return parseDrawing(JSON.stringify({ _draw_: [{ op: "P", points: page }], objects }), { kind: "binary-tree", directed: true, nodes: [], edges: [], ranks: [] });
+}
+
+const SVG = drawingOf(150, 75);
 
 const frame: TraceFrame = {
   topology: initialTopology([]),
-  layoutKey: "",
   labels: {},
   pointers: {},
   visited: ["a0"],
@@ -34,9 +43,9 @@ function stageBox(width: number, height: number): void {
   stage.getBoundingClientRect = () => ({ width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) });
 }
 
-async function show(paint: SvgPaint, fitKey = "a", traceFrame: TraceFrame | null = null, svg = SVG): Promise<void> {
+async function show(paint: SvgPaint, fitKey = "a", traceFrame: TraceFrame | null = null, drawing = SVG): Promise<void> {
   await act(async () => {
-    render(<GraphView svg={svg} fitKey={fitKey} paint={paint} traceFrame={traceFrame} />, container);
+    render(<GraphView drawing={drawing} fitKey={fitKey} paint={paint} traceFrame={traceFrame} />, container);
   });
 }
 
@@ -52,6 +61,14 @@ beforeEach(() => {
   vi.stubGlobal("DOMParser", dom.DOMParser);
   vi.stubGlobal("XMLSerializer", dom.XMLSerializer);
   vi.stubGlobal("getComputedStyle", dom.getComputedStyle.bind(dom));
+  for (const side of ["width", "height"] as const) {
+    Object.defineProperty(dom.SVGSVGElement.prototype, side, {
+      configurable: true,
+      get(this: Element) {
+        return { baseVal: { value: parseFloat(this.getAttribute(side) ?? "0") * 4 / 3 } };
+      },
+    });
+  }
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => setTimeout(() => fn(0), 16));
   vi.stubGlobal("cancelAnimationFrame", (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
   vi.stubGlobal("ResizeObserver", class {
@@ -73,16 +90,16 @@ afterEach(() => {
 });
 
 describe("GraphView", () => {
-  it("paints placeholder roles with the palette and strips event handlers", async () => {
+  it("paints placeholder roles with the palette", async () => {
     await show(svgPaint("light", DEFAULT_SETTINGS.light, null, undefined));
     expect(ellipse().getAttribute("fill")).toBe(DEFAULT_SETTINGS.light.nodeFill);
     expect(ellipse().getAttribute("stroke")).toBe(THEME_COLORS.light.nodeStroke);
-    expect(container.querySelector("text")?.hasAttribute("onclick")).toBe(false);
+    expect(container.querySelector("g.node")?.getAttribute("data-graphy-title")).toBe("a0");
   });
 
   it("exposes the graph as a labelled image", async () => {
     await act(async () => {
-      render(<GraphView svg={SVG} fitKey="a" paint={svgPaint("light", DEFAULT_SETTINGS.light, null, undefined)} label="Binary tree, 1 node" />, container);
+      render(<GraphView drawing={SVG} fitKey="a" paint={svgPaint("light", DEFAULT_SETTINGS.light, null, undefined)} label="Binary tree, 1 node" />, container);
     });
     const stage = container.querySelector(".stage")!;
     expect(stage.getAttribute("role")).toBe("img");
@@ -152,13 +169,13 @@ describe("GraphView", () => {
     await show(paint, "b");
     expect(viewport().style.transform).toBe("translate(52px, 32px) scale(1.6)");
 
-    await show(paint, "b", null, SVG.replace('width="200"', 'width="400"'));
+    await show(paint, "b", null, drawingOf(300, 75));
     expect(viewport().style.transform).toBe("translate(12px, 62px) scale(1)");
 
-    await show(paint, "b", null, SVG.replace('width="200"', 'width="100"'));
+    await show(paint, "b", null, drawingOf(75, 75));
     expect(viewport().style.transform).toBe("translate(12px, 62px) scale(1)");
 
-    await show(paint, "c", null, SVG.replace('width="200"', 'width="100"'));
+    await show(paint, "c", null, drawingOf(75, 75));
     expect(viewport().style.transform).toBe("translate(132px, 32px) scale(1.6)");
   });
 
@@ -177,22 +194,12 @@ describe("GraphView", () => {
     expect(viewport().style.transform).toBe("translate(52px, 32px) scale(1.6)");
   });
 
-  it("re-attaches the live svg after settling a trace step so stale label paint is dropped", async () => {
-    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
-    await show(paint);
-    const svg = container.querySelector("svg");
-    const append = vi.spyOn(viewport(), "append");
-    await show(paint, "a", { ...frame });
-    expect(append).toHaveBeenCalledWith(svg);
-    expect(viewport().children.length).toBe(1);
-  });
-
   it("fits around content that overflows the svg box, such as pointer badges", async () => {
     const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
     await show(paint);
     stageBox(264, 224);
     const svg = container.querySelector("svg") as unknown as SVGSVGElement;
-    svg.getBBox = () => ({ x: -20, y: -10, width: 240, height: 110 }) as DOMRect;
+    svg.getBBox = () => ({ x: -15, y: -7.5, width: 180, height: 82.5 }) as DOMRect;
     await show(paint, "b");
     expect(viewport().style.transform).toBe("translate(32px, 67px) scale(1)");
   });
@@ -205,11 +212,11 @@ describe("GraphView", () => {
     expect(viewport().style.transform).toBe("translate(12px, 52px) scale(1.2)");
 
     const svg = container.querySelector("svg") as unknown as SVGSVGElement;
-    svg.getBBox = () => ({ x: 0, y: 0, width: 210, height: 100 }) as DOMRect;
+    svg.getBBox = () => ({ x: 0, y: 0, width: 157.5, height: 75 }) as DOMRect;
     await show(paint, "b", { ...frame });
     expect(viewport().style.transform).toBe("translate(12px, 52px) scale(1.2)");
 
-    svg.getBBox = () => ({ x: -20, y: -10, width: 240, height: 110 }) as DOMRect;
+    svg.getBBox = () => ({ x: -15, y: -7.5, width: 180, height: 82.5 }) as DOMRect;
     await show(paint, "b", { ...frame });
     expect(viewport().style.transform).toBe("translate(32px, 67px) scale(1)");
 
@@ -217,8 +224,23 @@ describe("GraphView", () => {
     stage.dispatchEvent(new dom.WheelEvent("wheel", { deltaY: 10, cancelable: true }) as unknown as Event);
     vi.advanceTimersByTime(16);
     const zoomed = viewport().style.transform;
-    svg.getBBox = () => ({ x: -200, y: -10, width: 420, height: 110 }) as DOMRect;
+    svg.getBBox = () => ({ x: -150, y: -7.5, width: 315, height: 82.5 }) as DOMRect;
     await show(paint, "b", { ...frame });
     expect(viewport().style.transform).toBe(zoomed);
+  });
+
+  it("glides nodes to their new place when a trace moves to another layout, but not when the view changes", async () => {
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
+    const shifted = (dx: number): Drawing => ({ ...SVG, nodes: new Map([...SVG.nodes].map(([id, node]) => [id, { ...node, items: node.items.map((item) => (item.kind === "ellipse" ? { ...item, cx: item.cx + dx } : item)) }])) });
+    const moved = shifted(30);
+    await show(paint, "a");
+    await show(paint, "a", null, { ...moved, items: moved.items.map((item) => (item.kind === "node" ? { kind: "node", node: moved.nodes.get(item.node.id)! } : item)) });
+    const node = container.querySelector("g.node") as unknown as SVGGElement;
+    expect(node.style.transform).toBe("translate(-30px, 0px)");
+    vi.advanceTimersByTime(1000);
+    expect(node.style.transform).toBe("");
+
+    await show(paint, "z", null, SVG);
+    expect(node.style.transform).toBe("");
   });
 });

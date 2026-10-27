@@ -35,7 +35,3 @@ const ROLE_BY_PLACEHOLDER = new Map<string, PaintRole>(
 export function roleOfPlaceholder(color: string | null | undefined): PaintRole | undefined {
   return color ? ROLE_BY_PLACEHOLDER.get(color.trim().toLowerCase()) : undefined;
 }
-
-export function isPaintRole(value: string | null | undefined): value is PaintRole {
-  return !!value && (PAINT_ROLES as readonly string[]).includes(value);
-}

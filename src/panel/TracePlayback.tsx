@@ -8,6 +8,7 @@ interface Props {
   frames: readonly TraceFrame[];
   truncated?: boolean;
   index: number;
+  isReady?: (index: number) => boolean;
   playing: boolean;
   onIndexChange: (index: number) => void;
   onPlayingChange: (playing: boolean) => void;
@@ -74,6 +75,7 @@ function TracePlaybackView({
   frames,
   truncated = false,
   index,
+  isReady = () => true,
   playing,
   onIndexChange,
   onPlayingChange,
@@ -81,18 +83,16 @@ function TracePlaybackView({
   const indexRef = useRef(index);
   indexRef.current = index;
 
+  const nextReady = index + 1 >= frames.length || isReady(index + 1);
   useEffect(() => {
-    if (!playing || frames.length === 0) return;
-    const timer = window.setInterval(() => {
+    if (!playing || frames.length === 0 || !nextReady) return;
+    const timer = window.setTimeout(() => {
       const next = indexRef.current + 1;
-      if (next >= frames.length) {
-        onPlayingChange(false);
-        return;
-      }
-      onIndexChange(next);
+      if (next >= frames.length) onPlayingChange(false);
+      else onIndexChange(next);
     }, STEP_MS);
-    return () => window.clearInterval(timer);
-  }, [playing, frames.length, onIndexChange, onPlayingChange]);
+    return () => window.clearTimeout(timer);
+  }, [playing, index, nextReady, frames.length, onIndexChange, onPlayingChange]);
 
   const watched = useMemo(() => cellPointerNames(frames), [frames]);
   const note = useMemo(() => firstNote(frames), [frames]);

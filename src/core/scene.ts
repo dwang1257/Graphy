@@ -1,4 +1,4 @@
-import type { GEdge, GNode, GraphModel, Links, NodeLinks, Pane, StructureKind } from "./types.js";
+import type { EdgeRole, GEdge, GNode, GraphModel, Links, NodeLinks, Pane, StructureKind } from "./types.js";
 
 export type NodeKind = "tree" | "list" | "nary";
 
@@ -35,6 +35,42 @@ export function gridPaneOf(id: string): string | undefined {
 
 export function cellId(pane: string, r: number, c: number): string {
   return `${pane}${r}.${c}`;
+}
+
+export function terminalId(id: string): string {
+  return `${id}~`;
+}
+
+export function nullAnchorId(id: string, side: "left" | "right"): string {
+  return `${id}_${side === "left" ? "L" : "R"}`;
+}
+
+export function scaffoldId(id: string): string {
+  return `s_${id}`;
+}
+
+export function derivedIds(id: string): string[] {
+  return [terminalId(id), nullAnchorId(id, "left"), nullAnchorId(id, "right"), scaffoldId(id)];
+}
+
+const EDGE_CLASS: Record<EdgeRole, string> = { normal: "s", cycle: "s", random: "r", null: "n", spine: "i" };
+
+export function edgeKey(edge: Pick<GEdge, "from" | "to" | "role">): string {
+  return `${EDGE_CLASS[edge.role]}:${edge.from}>${edge.to}`;
+}
+
+export function reversedKey(edge: Pick<GEdge, "from" | "to" | "role">): string {
+  return edgeKey({ from: edge.to, to: edge.from, role: edge.role });
+}
+
+export function edgeIds(edges: readonly GEdge[]): string[] {
+  const seen = new Map<string, number>();
+  return edges.map((edge) => {
+    const key = edgeKey(edge);
+    const count = seen.get(key) ?? 0;
+    seen.set(key, count + 1);
+    return count === 0 ? key : `${key}#${count}`;
+  });
 }
 
 export function kindOf(kind: StructureKind): NodeKind | undefined {
@@ -74,20 +110,6 @@ export function childrenOf(kind: NodeKind, links: NodeLinks | undefined): string
 
 export function visibleIds(topology: SceneTopology): string[] {
   return topology.order.filter((id) => !topology.deleted.has(id) && topology.nodes[id] !== undefined);
-}
-
-export function layoutKeyOf(topology: SceneTopology): string {
-  const visible = new Set(visibleIds(topology));
-  const parts: string[] = [];
-  for (const id of visible) {
-    const node = topology.nodes[id]!;
-    const links = topology.links[id] ?? {};
-    const show = (target: string | undefined): string => (target && visible.has(target) ? target : "");
-    const random = links.random ? `~${show(links.random)}` : "";
-    const edges = node.kind === "list" ? show(links.next) + random : node.kind === "nary" ? childrenOf("nary", links).map(show).join(",") : `${show(links.left)},${show(links.right)}`;
-    parts.push(`${id}:${node.label}:${edges}`);
-  }
-  return parts.join("|");
 }
 
 interface Slot {
@@ -196,7 +218,7 @@ function placeRow(build: Build, head: string): void {
     const next = topology.links[current]?.next;
     if (!next) {
       if (build.showTerminal) {
-        const terminal = `${current}~`;
+        const terminal = terminalId(current);
         model.nodes.push({ id: terminal, label: "∅", role: "terminal" });
         model.edges.push({ from: current, to: terminal, role: "normal" });
         row.push(terminal);
@@ -245,7 +267,7 @@ function addScaffold(build: Build): void {
     const { left, right } = slot;
     if (!left && !right && !build.showNullChildren) continue;
     const level = levelAt(byDepth, slot.depth + 1);
-    const spineId = `s_${id}`;
+    const spineId = scaffoldId(id);
     model.nodes.push({ id: spineId, label: "", role: "spine" });
     model.edges.push({ from: id, to: spineId, role: "spine" });
     const anchor = (anchorId: string): string => {
@@ -254,8 +276,8 @@ function addScaffold(build: Build): void {
       model.edges.push({ from: id, to: anchorId, role: "null" });
       return anchorId;
     };
-    const leftId = left ?? anchor(`${id}_L`);
-    const rightId = right ?? anchor(`${id}_R`);
+    const leftId = left ?? anchor(nullAnchorId(id, "left"));
+    const rightId = right ?? anchor(nullAnchorId(id, "right"));
     level.push(spineId);
     model.ranks.push({ ids: [leftId, spineId, rightId] });
     reorderChildEdges(model, id, [leftId, spineId, rightId]);

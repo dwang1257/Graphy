@@ -115,7 +115,6 @@ describe("buildTrace", () => {
     expect(third!.visited).toEqual(["a0"]);
     expect(fourth).toMatchObject({ current: "a1", pointers: { root: "a1" } });
     expect(fifth!.visited).toEqual(["a0", "a1"]);
-    expect(fifth!.layoutKey).toBe(first!.layoutKey);
     expect(fifth!.topology).toBe(first!.topology);
     expect(third!.pointers).toBe(second!.pointers);
   });
@@ -144,14 +143,14 @@ describe("buildTrace", () => {
     const trace = buildTrace(auto("1=7,2=2"), [tree()]);
     const last = trace.frames.at(-1)!;
     expect(last.labels).toEqual({ a1: "7", a2: "2" });
-    expect(last.layoutKey).toBe(trace.frames[0]!.layoutKey);
+    expect(last.topology).toBe(trace.frames[0]!.topology);
   });
 
   it("applies links, allocations and deletions to the topology", () => {
     const trace = buildTrace(auto("+tz0=5", "1<z0", "0<-,!1"), [tree()]);
     const [, alloc, link, cut] = trace.frames;
     expect(alloc!.topology.nodes.z0).toEqual({ id: "z0", kind: "tree", label: "5", root: false });
-    expect(alloc!.layoutKey).not.toBe(trace.frames[0]!.layoutKey);
+    expect(alloc!.topology).not.toBe(trace.frames[0]!.topology);
     expect(link!.topology.links.a1).toEqual({ left: "z0" });
     expect(cut!.topology.links.a0).toEqual({ right: "a2" });
     expect([...cut!.topology.deleted]).toEqual(["a1"]);
@@ -172,7 +171,7 @@ describe("buildTrace", () => {
     expect(trace.frames[2]!.topology.links.a2).toEqual({ random: "a0" });
     expect(trace.frames[3]!.topology.links.a2).toEqual({ random: "a2" });
     expect(trace.frames[4]!.topology.links.a2).toEqual({});
-    expect(trace.frames[2]!.layoutKey).not.toBe(trace.frames[1]!.layoutKey);
+    expect(trace.frames[2]!.topology).not.toBe(trace.frames[1]!.topology);
   });
 
   it("binds list arguments to random pointer list panes", () => {

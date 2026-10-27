@@ -1,171 +1,79 @@
-import { NODE_ID } from "../core/types.js";
-import { svgTitle } from "./svgTidy.js";
+import type { Drawing, Point } from "./drawing.js";
+import { polygonBox } from "./traceOverlay.js";
 
-export interface Point {
-  x: number;
-  y: number;
-}
+export const GLIDE_MS = 280;
 
-const MORPH_MS = 280;
-
-export function createMorphGeneration(): { next: () => number; isCurrent: (generation: number) => boolean } {
-  let current = 0;
-  return {
-    next: () => {
-      current += 1;
-      return current;
-    },
-    isCurrent: (generation) => generation === current,
-  };
-}
-
-export function nodePositions(svgRoot: Element): Map<string, Point> {
+export function nodeCenters(drawing: Drawing): Map<string, Point> {
   const out = new Map<string, Point>();
-  for (const node of svgRoot.querySelectorAll("g.node")) {
-    const title = svgTitle(node);
-    if (!title || !NODE_ID.test(title)) continue;
-    const shape =
-      node.querySelector("ellipse") ||
-      node.querySelector("circle") ||
-      node.querySelector("polygon") ||
-      node.querySelector("rect");
-    if (!shape) continue;
-    const point = shapeCenter(shape);
-    if (point) out.set(title, point);
+  for (const node of drawing.nodes.values()) {
+    for (const item of node.items) {
+      if (item.kind === "ellipse") {
+        out.set(node.id, [item.cx, item.cy]);
+        break;
+      }
+      if (item.kind === "polygon") {
+        const box = polygonBox(item.points);
+        if (box) out.set(node.id, [box.cx, box.cy]);
+        break;
+      }
+    }
   }
   return out;
 }
 
-function shapeCenter(shape: Element): Point | null {
-  const tag = shape.tagName.toLowerCase();
-  if (tag === "ellipse" || tag === "circle") {
-    const cx = Number(shape.getAttribute("cx"));
-    const cy = Number(shape.getAttribute("cy"));
-    if (Number.isFinite(cx) && Number.isFinite(cy)) return { x: cx, y: cy };
-  }
-  if (tag === "rect") {
-    const x = Number(shape.getAttribute("x"));
-    const y = Number(shape.getAttribute("y"));
-    const w = Number(shape.getAttribute("width"));
-    const h = Number(shape.getAttribute("height"));
-    if ([x, y, w, h].every(Number.isFinite)) return { x: x + w / 2, y: y + h / 2 };
-  }
-  if ("getBBox" in shape && typeof (shape as SVGGraphicsElement).getBBox === "function") {
-    try {
-      const box = (shape as SVGGraphicsElement).getBBox();
-      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-export interface MorphOptions {
-  fromRoot: Element;
-  toRoot: Element;
-  durationMs?: number;
-}
-
-export interface MorphHandle {
-  done: Promise<void>;
+export interface GlideHandle {
   cancel(): void;
 }
 
-function clearMorphStyles(toRoot: Element): void {
-  for (const ghost of [...toRoot.querySelectorAll('[data-graphy-state="deleted"]')]) {
-    ghost.remove();
-  }
-  for (const node of toRoot.querySelectorAll("g.node, g.edge")) {
-    const el = node as SVGGElement;
+function clear(elements: readonly SVGGElement[]): void {
+  for (const el of elements) {
     el.style.transition = "";
     el.style.transform = "";
     el.style.opacity = "";
   }
 }
 
-export function animateGraphMorph(options: MorphOptions): MorphHandle {
-  const { fromRoot, toRoot, durationMs = MORPH_MS } = options;
-  const from = nodePositions(fromRoot);
-  const to = nodePositions(toRoot);
-  let cancelled = false;
-  let outerFrame = 0;
-  let innerFrame = 0;
+export function glide(root: Element, from: Drawing, to: Drawing, durationMs = GLIDE_MS): GlideHandle {
+  const before = nodeCenters(from);
+  const after = nodeCenters(to);
+  const moved: SVGGElement[] = [];
+  for (const node of root.querySelectorAll<SVGGElement>("g.node")) {
+    const id = node.getAttribute("data-graphy-title") ?? "";
+    const start = before.get(id);
+    const end = after.get(id);
+    if (!start || !end || (start[0] === end[0] && start[1] === end[1])) continue;
+    node.style.transition = "none";
+    node.style.transform = `translate(${start[0] - end[0]}px, ${start[1] - end[1]}px)`;
+    moved.push(node);
+  }
+  const edges = [...root.querySelectorAll<SVGGElement>("g.edge")];
+  if (moved.length === 0) return { cancel: () => undefined };
+  for (const edge of edges) {
+    edge.style.transition = "none";
+    edge.style.opacity = "0";
+  }
+  const touched = [...moved, ...edges];
   let timer = 0;
-  let settle: (() => void) | undefined;
-
-  for (const node of toRoot.querySelectorAll("g.node")) {
-    const title = svgTitle(node);
-    if (!title || !NODE_ID.test(title)) continue;
-    const start = from.get(title);
-    const end = to.get(title);
-    if (!start || !end) continue;
-    const dx = start.x - end.x;
-    const dy = start.y - end.y;
-    if (dx === 0 && dy === 0) continue;
-    const el = node as SVGGElement;
-    el.style.transition = "none";
-    el.style.transform = `translate(${dx}px, ${dy}px)`;
-  }
-
-  for (const edge of toRoot.querySelectorAll("g.edge")) {
-    const el = edge as SVGGElement;
-    el.style.transition = "none";
-    el.style.opacity = "0";
-  }
-
-  const ghostParent = toRoot.querySelector("g.graph") ?? toRoot;
-  for (const source of fromRoot.querySelectorAll("g.node")) {
-    const id = svgTitle(source);
-    if (!id || !NODE_ID.test(id) || to.has(id)) continue;
-    const ghost = source.cloneNode(true) as Element;
-    ghost.setAttribute("data-graphy-state", "deleted");
-    ghost.setAttribute("data-graphy-id", id);
-    ghostParent.appendChild(ghost);
-  }
-
-  const done = new Promise<void>((resolve) => {
-    settle = resolve;
-    outerFrame = requestAnimationFrame(() => {
-      innerFrame = requestAnimationFrame(() => {
-        if (cancelled) {
-          resolve();
-          return;
-        }
-        for (const node of toRoot.querySelectorAll("g.node")) {
-          const el = node as SVGGElement;
-          el.style.transition = `transform ${durationMs}ms ease-in-out`;
-          el.style.transform = "translate(0px, 0px)";
-        }
-        for (const edge of toRoot.querySelectorAll("g.edge")) {
-          const el = edge as SVGGElement;
-          el.style.transition = `opacity ${durationMs}ms ease-in-out`;
-          el.style.opacity = "1";
-        }
-        for (const ghost of toRoot.querySelectorAll('[data-graphy-state="deleted"]')) {
-          const el = ghost as SVGGElement;
-          el.style.transition = `opacity ${durationMs}ms ease-in-out, transform ${durationMs}ms ease-in-out`;
-          el.style.opacity = "0";
-          el.style.transform = `${el.style.transform || ""} scale(0.85)`.trim();
-        }
-        timer = window.setTimeout(() => {
-          if (!cancelled) clearMorphStyles(toRoot);
-          resolve();
-        }, durationMs + 20);
-      });
+  let inner = 0;
+  const outer = requestAnimationFrame(() => {
+    inner = requestAnimationFrame(() => {
+      for (const node of moved) {
+        node.style.transition = `transform ${durationMs}ms ease-in-out`;
+        node.style.transform = "translate(0px, 0px)";
+      }
+      for (const edge of edges) {
+        edge.style.transition = `opacity ${durationMs}ms ease-in-out`;
+        edge.style.opacity = "";
+      }
+      timer = window.setTimeout(() => clear(touched), durationMs + 20);
     });
   });
-
   return {
-    done,
     cancel() {
-      if (cancelled) return;
-      cancelled = true;
-      cancelAnimationFrame(outerFrame);
-      cancelAnimationFrame(innerFrame);
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
       window.clearTimeout(timer);
-      clearMorphStyles(toRoot);
-      settle?.();
+      clear(touched);
     },
   };
 }

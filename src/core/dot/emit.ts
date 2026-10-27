@@ -1,5 +1,5 @@
 import type { GEdge, GNode, GraphModel, MatrixData } from "../types.js";
-import { gridPaneOf } from "../scene.js";
+import { edgeIds, gridPaneOf } from "../scene.js";
 import type { Layout } from "../../settings/schema.js";
 import { PLACEHOLDER as paint } from "./paintRoles.js";
 
@@ -65,7 +65,8 @@ export function emitDot(model: GraphModel, options: EmitOptions): string {
   const ranked = new Set(model.ranks.flatMap((group) => group.ids));
   for (const node of model.nodes) lines.push(`  ${nodeLine(node, options, ranked.has(node.id))}`);
   const shared = sharedLabels(model.edges);
-  for (const edge of model.edges) lines.push(`  ${edgeLine(edge, model.directed, options, shared.has(edge))}`);
+  const ids = edgeIds(model.edges);
+  model.edges.forEach((edge, i) => lines.push(`  ${edgeLine(edge, ids[i]!, model.directed, options, shared.has(edge))}`));
   for (const group of model.ranks) {
     if (group.ids.length >= 2) lines.push(`  { rank=same; ${group.ids.map(id).join(" ")} }`);
   }
@@ -132,10 +133,11 @@ function sharedLabels(edges: readonly GEdge[]): Set<GEdge> {
   return new Set(edges.filter((edge) => edge.label && (counts.get(pair(edge)) ?? 0) > 1));
 }
 
-function edgeLine(edge: GEdge, directed: boolean, { layout }: EmitOptions, padded: boolean): string {
-  const base: Record<string, string | number | undefined> = { label: padded ? ` ${edge.label} ` : edge.label };
+function edgeLine(edge: GEdge, edgeId: string, directed: boolean, { layout }: EmitOptions, padded: boolean): string {
+  const base: Record<string, string | number | undefined> = { id: edgeId, label: padded ? ` ${edge.label} ` : edge.label };
   if ("constraint" in edge && edge.constraint === false) base.constraint = "false";
   if (edge.undirected && directed) base.dir = "none";
+  else if (edge.both && directed && layout.showArrowheads) base.dir = "both";
   if (edge.role === "spine") Object.assign(base, { style: "invis", weight: 10 });
   else if (edge.role === "null") {
     Object.assign(base, layout.showNullChildren

@@ -85,7 +85,7 @@ describe.skipIf(!PYTHON)("N-ary tracing", () => {
     expect(frames.some((frame) => frame.frontier.join() === "a1,a2,a3")).toBe(true);
     expect(frames.some((frame) => frame.pointers.child === "a5")).toBe(true);
     expect(frames.at(-1)?.visited).toEqual(["a0", "a1", "a2", "a3", "a4", "a5"]);
-    expect(frames.at(-1)?.layoutKey).toBe(frames[0]?.layoutKey);
+    expect(frames.at(-1)?.topology).toBe(frames[0]?.topology);
   });
 
   it("links a clone as children are appended and returns it", () => {

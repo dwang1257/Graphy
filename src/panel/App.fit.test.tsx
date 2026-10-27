@@ -14,7 +14,7 @@ const seen = vi.hoisted(() => ({
 }));
 
 vi.mock("./graphviz.js", () => ({
-  layout: (dot: string) => Promise.resolve(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><desc>${dot.length}</desc></svg>`),
+  layout: (dot: string) => Promise.resolve(JSON.stringify({ bb: `0,0,${dot.length},10`, objects: [] })),
 }));
 
 vi.mock("./parentOrigin.js", () => ({

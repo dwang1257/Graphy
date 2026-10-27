@@ -27,7 +27,7 @@ import { TitleBar } from "./TitleBar.js";
 import { TracePlayback } from "./TracePlayback.js";
 import { useCustomCase } from "./useCustomCase.js";
 import { syncRootTheme, useHostChannel } from "./useHostChannel.js";
-import { useSceneRender } from "./useSceneRender.js";
+import { useSceneLayout } from "./useSceneLayout.js";
 import { useSettingsStore } from "./useSettingsStore.js";
 
 function signatureOf(snapshot: Snapshot): Signature | null {
@@ -156,7 +156,7 @@ export function App(): JSX.Element | null {
     hasPane: panes.length > 0,
   });
 
-  const scene = useSceneRender({
+  const scene = useSceneLayout({
     panes,
     trace,
     frameIndex,
@@ -164,7 +164,7 @@ export function App(): JSX.Element | null {
     enabled: settingsLoaded && (panes.length > 0 || trace.frames.length > 0) && !emptyStage,
   });
 
-  const rendering = scene.baseDot !== "" && !scene.error;
+  const rendering = scene.dot !== "" && !scene.error;
   const placeholder: PlaceholderProps = {
     captureError: caseIndex === null ? undefined : snapshot?.captureError,
     emptyCopy: caseIndex === null ? EMPTY_CUSTOM_COPY : EMPTY_STAGE_COPY,
@@ -172,13 +172,13 @@ export function App(): JSX.Element | null {
     emptyStage,
     failures: result.failures.map((failure) => failure.reason),
   };
-  const announcement = scene.svg || rendering ? "" : announce(placeholder);
-  const failuresShown = !scene.svg && !rendering && !scene.error && placeholderMessages(placeholder).failures;
+  const announcement = scene.drawing || rendering ? "" : announce(placeholder);
+  const failuresShown = !scene.drawing && !rendering && !scene.error && placeholderMessages(placeholder).failures;
 
   const viewKey = `${slug}:${caseIndex ?? `custom-${customCase.revision}`}:${selectedKind ?? ""}:${panes.map((pane) => pane.id).join("")}:${caseInput}`;
   const renderedViewKey = useRef(viewKey);
-  if (scene.renderedBaseDot === scene.baseDot) renderedViewKey.current = viewKey;
-  const fitKey = `${renderedViewKey.current}:${scene.renderedBaseDot}:${fitCount}`;
+  if (scene.renderedDot === scene.dot) renderedViewKey.current = viewKey;
+  const fitKey = `${renderedViewKey.current}:${scene.renderedDot}:${fitCount}`;
 
   const fitGraph = useCallback(() => setFitCount((n) => n + 1), []);
   const toggleSettings = useCallback(() => {
@@ -264,13 +264,13 @@ export function App(): JSX.Element | null {
               <div class="stage-backdrop-image" />
             </div>
           )}
-          {scene.svg ? (
+          {scene.drawing ? (
             <GraphView
-              svg={scene.svg}
+              drawing={scene.drawing}
               fitKey={fitKey}
               paint={paint}
-              traceFrame={trace.frames[frameIndex] ?? null}
-              morphFromSvg={scene.morphFromSvg}
+              visibility={scene.visibility}
+              traceFrame={scene.frame}
               label={graphLabel(panes)}
             />
           ) : (
@@ -299,6 +299,7 @@ export function App(): JSX.Element | null {
           frames={trace.frames}
           truncated={trace.truncated}
           index={frameIndex}
+          isReady={scene.isReady}
           playing={playing}
           onIndexChange={setTraceIndex}
           onPlayingChange={setTracePlaying}

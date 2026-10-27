@@ -6,6 +6,7 @@ import {
   SUPERSEDED_MESSAGE,
   type LayoutPort,
   type LayoutReply,
+  type LayoutRequest,
   type WorkerMessage,
 } from "./graphviz.js";
 
@@ -13,10 +14,12 @@ class FakePort implements LayoutPort {
   onmessage: ((event: MessageEvent<WorkerMessage>) => void) | null = null;
   onerror: ((event: ErrorEvent) => void) | null = null;
   sent: string[] = [];
+  formats: string[] = [];
   terminated = false;
 
-  postMessage(dot: string): void {
-    this.sent.push(dot);
+  postMessage(request: LayoutRequest): void {
+    this.sent.push(request.dot);
+    this.formats.push(request.format);
   }
 
   terminate(): void {
@@ -75,14 +78,23 @@ describe("createLayoutClient", () => {
     const first = layouts.layout("a");
     expect(ports).toHaveLength(1);
     expect(ports[0]!.sent).toEqual(["a"]);
-    ports[0]!.reply({ svg: "<svg a>" });
+    ports[0]!.reply({ output: "<svg a>" });
     await expect(first).resolves.toBe("<svg a>");
     const second = outcome(layouts.layout("b"));
     expect(ports[0]!.sent).toEqual(["a", "b"]);
+    expect(ports[0]!.formats).toEqual(["svg", "svg"]);
     ports[0]!.reply({ error: "syntax error" });
     await Promise.resolve();
     expect(second.error).toBe("syntax error");
     expect(ports).toHaveLength(1);
+  });
+
+  it("asks the worker for the requested output format", async () => {
+    const layouts = client();
+    const json = layouts.layout("a", "json");
+    expect(ports[0]!.formats).toEqual(["json"]);
+    ports[0]!.reply({ output: "{}" });
+    await expect(json).resolves.toBe("{}");
   });
 
   it("warms the worker before the first layout", () => {
@@ -105,15 +117,15 @@ describe("createLayoutClient", () => {
     expect(ports[0]!.terminated).toBe(false);
     expect(ports[0]!.sent).toEqual(["dense", "b", "small"]);
     ports[0]!.ready();
-    ports[0]!.reply({ svg: "DENSE" });
-    ports[0]!.reply({ svg: "B" });
+    ports[0]!.reply({ output: "DENSE" });
+    ports[0]!.reply({ output: "B" });
     await Promise.resolve();
     expect(latest.value).toBeUndefined();
-    ports[0]!.reply({ svg: "S" });
+    ports[0]!.reply({ output: "S" });
     await Promise.resolve();
     expect(latest.value).toBe("S");
     const next = outcome(layouts.layout("c"));
-    ports[0]!.reply({ svg: "C" });
+    ports[0]!.reply({ output: "C" });
     await Promise.resolve();
     expect(next.value).toBe("C");
   });
@@ -127,9 +139,9 @@ describe("createLayoutClient", () => {
     expect(slow.error).toBe(SUPERSEDED_MESSAGE);
     expect(ports.map((port) => port.terminated)).toEqual([true, false]);
     expect(ports[1]!.sent).toEqual(["small"]);
-    ports[0]!.reply({ svg: "DENSE" });
+    ports[0]!.reply({ output: "DENSE" });
     ports[1]!.ready();
-    ports[1]!.reply({ svg: "S" });
+    ports[1]!.reply({ output: "S" });
     await Promise.resolve();
     expect(latest.value).toBe("S");
     vi.advanceTimersByTime(10000);
@@ -145,7 +157,7 @@ describe("createLayoutClient", () => {
     expect(ports[0]!.terminated).toBe(false);
     ports[0]!.ready();
     vi.advanceTimersByTime(4999);
-    ports[0]!.reply({ svg: "A" });
+    ports[0]!.reply({ output: "A" });
     await Promise.resolve();
     expect(job.value).toBe("A");
     vi.advanceTimersByTime(10000);
@@ -183,7 +195,7 @@ describe("createLayoutClient", () => {
     const next = outcome(layouts.layout("small"));
     expect(ports).toHaveLength(2);
     expect(ports[1]!.sent).toEqual(["small"]);
-    ports[1]!.reply({ svg: "S" });
+    ports[1]!.reply({ output: "S" });
     await Promise.resolve();
     expect(next.value).toBe("S");
     vi.advanceTimersByTime(10000);
@@ -199,7 +211,7 @@ describe("createLayoutClient", () => {
     expect(ports[0]!.terminated).toBe(true);
     const retried = outcome(layouts.layout("a"));
     expect(ports).toHaveLength(2);
-    ports[1]!.reply({ svg: "A" });
+    ports[1]!.reply({ output: "A" });
     await Promise.resolve();
     expect(retried.value).toBe("A");
   });
@@ -218,7 +230,7 @@ describe("createLayoutClient", () => {
     expect(ports[0]!.terminated).toBe(true);
     const job = outcome(layouts.layout("a"));
     expect(ports[1]!.sent).toEqual(["a"]);
-    ports[1]!.reply({ svg: "A" });
+    ports[1]!.reply({ output: "A" });
     await Promise.resolve();
     expect(job.value).toBe("A");
   });

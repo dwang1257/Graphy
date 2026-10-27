@@ -1,6 +1,6 @@
 import { Graphviz } from "@hpcc-js/wasm-graphviz";
 
-import type { WorkerMessage } from "./graphviz.js";
+import type { LayoutRequest, WorkerMessage } from "./graphviz.js";
 
 const engine = Graphviz.load();
 
@@ -10,8 +10,8 @@ function send(message: WorkerMessage): void {
 
 engine.then(() => send({ ready: true }), () => undefined);
 
-addEventListener("message", (event: MessageEvent<string>) => {
+addEventListener("message", (event: MessageEvent<LayoutRequest>) => {
   engine.then(
-    (graphviz) => send({ svg: graphviz.layout(event.data, "svg", "dot") }),
+    (graphviz) => send({ output: graphviz.layout(event.data.dot, event.data.format, "dot") }),
   ).catch((cause: unknown) => send({ error: cause instanceof Error ? cause.message : String(cause) }));
 });
