@@ -11,7 +11,8 @@ function send(message: WorkerMessage): void {
 engine.then(() => send({ ready: true }), () => undefined);
 
 addEventListener("message", (event: MessageEvent<LayoutRequest>) => {
+  const { dot, format } = event.data;
   engine.then(
-    (graphviz) => send({ output: graphviz.layout(event.data.dot, event.data.format, "dot") }),
+    (graphviz) => send({ output: graphviz.layout(dot, format, "dot") }),
   ).catch((cause: unknown) => send({ error: cause instanceof Error ? cause.message : String(cause) }));
 });
