@@ -136,11 +136,20 @@ describe("planLayouts", () => {
     expect(shown(panes, merged, 2).edges).toEqual(["s:a0>b0", "s:a1>a1~", "s:b0>a1", "s:b1>b1~"]);
   });
 
+  it("keeps the first frame's list rows and titles when a new node points into one", () => {
+    const panes = [listPane([1, 2]), listPane([3, 4], "b", "list2")];
+    const topologies = frames(panes, "+lz0=0", "z0>0", "0>b0");
+    const union = unionModel(panes, planLayouts(topologies).segments[0]!, opts);
+    expect(union.model.nodes.filter((node) => node.role === "title").map((node) => node.id)).toEqual(["t_a", "t_b"]);
+    expect(union.model.ranks).toContainEqual({ ids: ["t_a", "a0", "a1", "a1~"] });
+    expect(edgesOf(union.model)).toEqual(expect.arrayContaining(["z0>a0~", "a0>b0~"]));
+  });
+
   it("does not merge opposite pointers that exist at the same time", () => {
     const panes = [listPane([1, 2])];
     const topologies = frames(panes, "1>0");
     const union = unionModel(panes, planLayouts(topologies).segments[0]!, opts);
-    expect(edgesOf(union.model)).toEqual(["a0>a1", "a1>a0"]);
+    expect(edgesOf(union.model)).toEqual(["a0>a1", "a1>a1~", "a1>a0~"]);
     expect(shown(panes, topologies, 1).edges).toEqual(["s:a0>a1", "s:a1>a0"]);
   });
 

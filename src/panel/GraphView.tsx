@@ -167,7 +167,9 @@ function GraphViewImpl({ drawing, fitKey, paint, visibility = null, traceFrame =
 
   useLayoutEffect(() => {
     if (!userMoved.current && overflows()) fit(view.current.scale);
-  }, [drawing, visibility, traceFrame]);
+    const root = liveSvg();
+    root?.parentNode?.append(root);
+  }, [fitKey, drawing, visibility, traceFrame]);
 
   useLayoutEffect(() => {
     const previous = shownDrawing.current;

@@ -93,6 +93,9 @@ class SegmentBuilder {
     }
     const relations = [...visible].flatMap((id) => relationsOf(base, visible, id));
     for (const relation of relations) this.own(relation);
+    for (const id of visible) {
+      if (base.nodes[id]?.kind === "list") this.incoming.add(id);
+    }
     this.pair(relations);
     this.markEnds(base, visible);
   }

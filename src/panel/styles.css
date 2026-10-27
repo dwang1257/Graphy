@@ -394,7 +394,6 @@ button {
 .canvas svg { display: block; overflow: visible; }
 
 .canvas svg text {
-  white-space: pre;
   font-family: var(--font-body);
   font-weight: 600;
   -webkit-font-smoothing: auto;

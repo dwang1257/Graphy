@@ -194,6 +194,17 @@ describe("GraphView", () => {
     expect(viewport().style.transform).toBe("translate(52px, 32px) scale(1.6)");
   });
 
+  it("re-attaches the live svg after a frame settles so Chrome lays its text out at the fitted scale", async () => {
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
+    await show(paint);
+    const svg = container.querySelector("svg");
+    const append = vi.spyOn(viewport(), "append");
+    await show(paint, "a", { ...frame });
+    expect(append).toHaveBeenCalledWith(svg);
+    expect(viewport().children.length).toBe(1);
+    expect(container.querySelector("svg")).toBe(svg);
+  });
+
   it("fits around content that overflows the svg box, such as pointer badges", async () => {
     const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
     await show(paint);
