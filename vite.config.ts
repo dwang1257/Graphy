@@ -80,6 +80,7 @@ export default defineConfig(async ({ command }) => {
     build: {
       target: "chrome110",
       chunkSizeWarningLimit: 2048,
+      assetsInlineLimit: 0,
       rollupOptions: {
         // The panel is only referenced from web_accessible_resources, so CRXJS
         // does not pick it up as an entry on its own.
