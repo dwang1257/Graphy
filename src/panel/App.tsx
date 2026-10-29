@@ -19,7 +19,7 @@ import { SettingsDrawer } from "./SettingsDrawer.js";
 import { CUSTOM_CASE, CaseTabs, caseTabId, type CaseSelection, type CaseTabActivation } from "./CaseTabs.js";
 import { CustomInput } from "./CustomInput.js";
 import { canAddField, customFields, customInput, customKinds } from "./customCase.js";
-import { useImageInk } from "./imageInk.js";
+import { imageToneFromInk, paintTone, useImageInk } from "./imageInk.js";
 import { Placeholder, announce, placeholderMessages, type PlaceholderProps } from "./Placeholder.js";
 import { stageBackdropStyle, stageInkVars, useImageAspect } from "./stageBackground.js";
 import { svgPaint } from "./svgPaint.js";
@@ -126,9 +126,10 @@ export function App(): JSX.Element | null {
     [palette.nodeBackgroundImage],
   );
   const { nodeFill, edgeColor } = palette;
+  const stageTone = stageImageInk ? imageToneFromInk(stageImageInk) : paintTone(palette.background, theme);
   const paint = useMemo(
-    () => svgPaint(theme, { nodeFill, edgeColor }, nodeImageUrl, nodeImageInk ?? undefined),
-    [theme, nodeFill, edgeColor, nodeImageUrl, nodeImageInk],
+    () => svgPaint(theme, { nodeFill, edgeColor }, nodeImageUrl, nodeImageInk ?? undefined, stageTone),
+    [theme, nodeFill, edgeColor, nodeImageUrl, nodeImageInk, stageTone],
   );
 
   const traceText = useMemo(

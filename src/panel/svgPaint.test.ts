@@ -26,6 +26,14 @@ describe("svgPaint", () => {
     expect(resolveColor(PLACEHOLDER.rootFill, paint).value).toBe("#d5c7e0");
   });
 
+  it("inks stage text for the stage's own tone, not the chrome theme", () => {
+    const night = paintColors("light", DEFAULT_SETTINGS.light, "dark");
+    expect([night.edgeText, night.gutterText, night.terminal]).toEqual([THEME_COLORS.dark.edgeText, THEME_COLORS.dark.gutterText, THEME_COLORS.dark.terminalText]);
+    expect(night.cellText).toBe(THEME_COLORS.light.cellText);
+    const plain = paintColors("light", DEFAULT_SETTINGS.light);
+    expect([plain.edgeText, plain.gutterText, plain.terminal]).toEqual([THEME_COLORS.light.edgeText, THEME_COLORS.light.gutterText, THEME_COLORS.light.terminalText]);
+  });
+
   it("derives the root fill from the node fill, keeping the tuned default root", () => {
     expect(paintColors("light", DEFAULT_SETTINGS.light).rootFill).toBe(THEME_COLORS.light.rootFill);
     expect(paintColors("dark", DEFAULT_SETTINGS.dark).rootFill).toBe(THEME_COLORS.dark.rootFill);

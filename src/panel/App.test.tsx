@@ -394,8 +394,10 @@ describe("App paint", () => {
       return counts;
     };
 
-    expect(await change({ background: "#0e101f" })).toEqual({ nodes: 0, edges: 0 });
-    expect(container.querySelector<HTMLElement>(".panel")?.style.getPropertyValue("--stage-bg")).toBe("#0e101f");
+    expect(await change({ background: "#fff4e0" })).toEqual({ nodes: 0, edges: 0 });
+    expect(container.querySelector<HTMLElement>(".panel")?.style.getPropertyValue("--stage-bg")).toBe("#fff4e0");
+    expect(await change({ background: "#0e101f" })).toEqual({ nodes: 3, edges: 2 });
+    expect(await change({ background: "#101422" })).toEqual({ nodes: 0, edges: 0 });
     expect(await change({ nodeFill: "#ffffff" })).toEqual({ nodes: 3, edges: 2 });
     expect(container.querySelector("svg g.node ellipse[data-graphy-fill=\"nodeFill\"]")?.getAttribute("fill")).toBe("#ffffff");
     expect(await change({ edgeColor: "#123456" })).toEqual({ nodes: 3, edges: 2 });

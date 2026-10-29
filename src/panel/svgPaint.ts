@@ -22,8 +22,9 @@ function safeColor(value: string): string {
 
 export type PaintPalette = Pick<Palette, "nodeFill" | "edgeColor">;
 
-export function paintColors(theme: Theme, palette: PaintPalette): PaintColors {
+export function paintColors(theme: Theme, palette: PaintPalette, stageTone: Theme = theme): PaintColors {
   const colors = THEME_COLORS[theme];
+  const stage = THEME_COLORS[stageTone];
   const rootFill = safeColor(rootFillFor(theme, palette.nodeFill));
   return {
     nodeFill: safeColor(palette.nodeFill),
@@ -32,21 +33,21 @@ export function paintColors(theme: Theme, palette: PaintPalette): PaintColors {
     rootFill,
     rootStroke: colors.rootStroke,
     rootInk: contrastInkFromCss(rootFill),
-    terminal: colors.terminalText,
+    terminal: stage.terminalText,
     edge: safeColor(palette.edgeColor),
-    edgeText: colors.edgeText,
+    edgeText: stage.edgeText,
     cycle: colors.cycleColor,
     cellFill: colors.cellFill,
     cellEmptyFill: colors.cellEmptyFill,
     cellStroke: colors.cellStroke,
     cellText: colors.cellText,
-    gutterText: colors.gutterText,
+    gutterText: stage.gutterText,
   };
 }
 
-export function svgPaint(theme: Theme, palette: PaintPalette, nodeImageUrl: string | null, nodeInk: string | undefined): SvgPaint {
+export function svgPaint(theme: Theme, palette: PaintPalette, nodeImageUrl: string | null, nodeInk: string | undefined, stageTone: Theme = theme): SvgPaint {
   return {
-    colors: paintColors(theme, palette),
+    colors: paintColors(theme, palette, stageTone),
     nodeImage: nodeImageUrl ? { url: nodeImageUrl, ink: nodeInk } : null,
   };
 }
