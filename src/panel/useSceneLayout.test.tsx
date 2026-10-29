@@ -8,7 +8,8 @@ import { buildTrace, EMPTY_TRACE, type Trace } from "../core/trace.js";
 import { TRACE_SENTINEL } from "../core/traceWire.js";
 import type { Pane } from "../core/types.js";
 import { DEFAULT_SETTINGS, type Layout } from "../settings/schema.js";
-import { DrawingCache, useSceneLayout, type SceneLayout } from "./useSceneLayout.js";
+import { planLayouts } from "../core/layoutPlan.js";
+import { DrawingCache, MAX_CACHED_DRAWINGS, useSceneLayout, type SceneLayout } from "./useSceneLayout.js";
 
 const pending: Array<{ dot: string; format: string; resolve: (output: string) => void; reject: (cause: Error) => void }> = [];
 
@@ -21,20 +22,36 @@ const layout = DEFAULT_SETTINGS.layout;
 const panes: Pane[] = [{ id: "a", title: "root", model: parseBinaryTree([1, 2, 3], "root", "a") }];
 const grow = buildTrace(`${TRACE_SENTINEL}0 0 +tz0=9 1<z0 @p=z0`, panes);
 const swap = buildTrace(`${TRACE_SENTINEL}0 0 0<2,0>1 @p=1`, panes);
+const bigPanes: Pane[] = [{ id: "a", title: "root", model: parseBinaryTree(Array.from({ length: 100 }, (_, i) => i + 1), "root", "a") }];
+const parents = Array.from({ length: 49 }, (_, i) => i);
+const swaps = [
+  ...parents.map((i) => `${i}<${2 * i + 2},${i}>${2 * i + 1}`),
+  ...parents.map((i) => `${i}<${2 * i + 1},${i}>${2 * i + 2}`),
+];
+const churn = buildTrace(`${TRACE_SENTINEL}0 ${swaps.join(" ")}`, bigPanes);
 
 let dom: Window;
 let container: HTMLDivElement;
 let latest: SceneLayout;
 
-function Probe(props: { trace: Trace; frameIndex: number; layout: Layout }) {
-  latest = useSceneLayout({ panes, trace: props.trace, frameIndex: props.frameIndex, layout: props.layout, enabled: true });
+function Probe(props: { panes: Pane[]; trace: Trace; frameIndex: number; layout: Layout }) {
+  latest = useSceneLayout({ panes: props.panes, trace: props.trace, frameIndex: props.frameIndex, layout: props.layout, enabled: true });
   return null;
 }
 
-async function show(trace: Trace, frameIndex: number, nextLayout: Layout = layout): Promise<void> {
+async function show(trace: Trace, frameIndex: number, nextLayout: Layout = layout, nextPanes: Pane[] = trace === churn ? bigPanes : panes): Promise<void> {
   await act(async () => {
-    render(<Probe trace={trace} frameIndex={frameIndex} layout={nextLayout} />, container);
+    render(<Probe panes={nextPanes} trace={trace} frameIndex={frameIndex} layout={nextLayout} />, container);
   });
+}
+
+async function drain(limit: number): Promise<number> {
+  let count = 0;
+  while (pending.length > 0 && count < limit) {
+    await finish();
+    count += 1;
+  }
+  return count;
 }
 
 async function finish(): Promise<void> {
@@ -107,6 +124,47 @@ describe("useSceneLayout", () => {
     expect(latest.frame).toBe(swap.frames[2]);
     expect(latest.isReady(3)).toBe(true);
     expect(pending).toHaveLength(0);
+  });
+
+  it("stops laying out when a trace has more segments than the drawing cache holds", async () => {
+    const segments = planLayouts(churn.frames.map((frame) => frame.topology)).segments.length;
+    expect(segments).toBeGreaterThan(MAX_CACHED_DRAWINGS);
+    await show(churn, 0);
+    const count = await drain(segments * 3);
+    expect(pending).toHaveLength(0);
+    expect(count).toBeLessThan(MAX_CACHED_DRAWINGS);
+    expect(latest.frame).toBe(churn.frames[0]);
+  });
+
+  it("lays out whichever segment the user scrubs to once prefetching has stopped", async () => {
+    await show(churn, 0);
+    await drain(MAX_CACHED_DRAWINGS * 4);
+    for (const index of [churn.frames.length - 1, 50, 10, 0, 75]) {
+      await show(churn, index);
+      await drain(MAX_CACHED_DRAWINGS);
+      expect(pending).toHaveLength(0);
+      expect(latest.frame).toBe(churn.frames[index]);
+      expect(latest.isReady(index)).toBe(true);
+    }
+    for (let index = 0; index < churn.frames.length; index += 1) {
+      await show(churn, index);
+      await drain(MAX_CACHED_DRAWINGS);
+      expect(latest.frame).toBe(churn.frames[index]);
+    }
+    expect(pending).toHaveLength(0);
+  });
+
+  it("drops other cases' trace layouts but keeps their first drawing for instant switching back", async () => {
+    await show(churn, 0);
+    await drain(MAX_CACHED_DRAWINGS);
+    const first = latest.drawing;
+    expect(latest.isReady(1)).toBe(true);
+    await show(grow, 0);
+    await drain(MAX_CACHED_DRAWINGS);
+    await show(churn, 0);
+    expect(latest.drawing).toBe(first);
+    expect(latest.frame).toBe(churn.frames[0]);
+    expect(latest.isReady(1)).toBe(false);
   });
 
   it("reports a failed layout instead of drawing a stale one", async () => {

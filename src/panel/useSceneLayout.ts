@@ -11,6 +11,8 @@ import { layout as layoutDot, SUPERSEDED_MESSAGE } from "./graphviz.js";
 import type { SceneVisibility } from "./traceOverlay.js";
 
 export const MAX_CACHED_DRAWINGS = 64;
+export const PREFETCH_AHEAD = 8;
+export const MAX_KEPT_BASES = 8;
 
 export interface SceneLayoutOptions {
   panes: readonly Pane[];
@@ -43,6 +45,12 @@ export class DrawingCache {
 
   get(dot: string): Entry | undefined {
     return this.entries.get(dot);
+  }
+
+  retain(keep: ReadonlySet<string>): void {
+    for (const dot of this.entries.keys()) {
+      if (!keep.has(dot)) this.entries.delete(dot);
+    }
   }
 
   set(dot: string, entry: Entry): void {
@@ -117,43 +125,68 @@ export function useSceneLayout(options: SceneLayoutOptions): SceneLayout {
   );
 
   const cache = useRef(new DrawingCache()).current;
+  const bases = useRef<string[]>([]);
   const [version, setVersion] = useState(0);
   const frames = trace.frames;
   const index = frames.length > 0 ? Math.max(0, Math.min(frameIndex, frames.length - 1)) : -1;
   const wanted = jobs ? jobs.plan.segmentAt[Math.max(0, index)] ?? 0 : 0;
   const wantedRef = useRef(wanted);
   wantedRef.current = wanted;
+  const kick = useRef(() => {});
+
+  useEffect(() => {
+    cache.retain(new Set(bases.current));
+  }, [panes]);
 
   useEffect(() => {
     if (!jobs) return;
+    const base = jobs.dot(0);
+    if (base) bases.current = [base, ...bases.current.filter((dot) => dot !== base)].slice(0, MAX_KEPT_BASES);
     let cancelled = false;
+    let running = false;
+    const count = jobs.plan.segments.length;
     const pending = (segment: number): boolean => {
       const dot = jobs.dot(segment);
       return dot !== "" && cache.get(dot) === undefined;
     };
     const pick = (): number | undefined => {
-      if (pending(wantedRef.current)) return wantedRef.current;
-      const next = jobs.plan.segments.findIndex((_, segment) => pending(segment));
-      return next >= 0 ? next : undefined;
-    };
-    void (async () => {
-      for (let segment = pick(); segment !== undefined && !cancelled; segment = pick()) {
-        const dot = jobs.dot(segment);
-        try {
-          const json = await layoutDot(dot, "json");
-          cache.set(dot, { drawing: parseDrawing(json, jobs.union(segment).model) });
-        } catch (cause) {
-          const message = messageOf(cause);
-          if (cancelled || message === SUPERSEDED_MESSAGE) return;
-          cache.set(dot, { error: message });
-        }
-        if (!cancelled) setVersion((n) => n + 1);
+      const from = wantedRef.current;
+      if (pending(from)) return from;
+      const [start, end] = count <= MAX_CACHED_DRAWINGS ? [0, count] : [from + 1, Math.min(count, from + 1 + PREFETCH_AHEAD)];
+      for (let segment = start; segment < end; segment += 1) {
+        if (pending(segment)) return segment;
       }
-    })();
+      return undefined;
+    };
+    const run = async (): Promise<void> => {
+      running = true;
+      try {
+        for (let segment = pick(); segment !== undefined && !cancelled; segment = pick()) {
+          const dot = jobs.dot(segment);
+          try {
+            const json = await layoutDot(dot, "json");
+            cache.set(dot, { drawing: parseDrawing(json, jobs.union(segment).model) });
+          } catch (cause) {
+            const message = messageOf(cause);
+            if (cancelled || message === SUPERSEDED_MESSAGE) return;
+            cache.set(dot, { error: message });
+          }
+          if (!cancelled) setVersion((n) => n + 1);
+        }
+      } finally {
+        running = false;
+      }
+    };
+    kick.current = () => {
+      if (!running && !cancelled) void run();
+    };
+    kick.current();
     return () => {
       cancelled = true;
     };
   }, [jobs]);
+
+  useEffect(() => kick.current(), [wanted]);
 
   const entryAt = (segment: number): Entry | undefined => {
     const dot = jobs?.dot(segment) ?? "";
