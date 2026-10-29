@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MAX_STDOUT_CASES, MAX_STDOUT_LENGTH } from "../shared/protocol.js";
-import { extractRunStdout, extractRunStdoutByCase } from "./runResult.js";
+import { extractRunOutput, extractRunStdout, extractRunStdoutByCase } from "./runResult.js";
 
 describe("run stdout extraction", () => {
   it("cuts off oversized stdout strings", () => {
@@ -38,5 +38,16 @@ describe("run stdout extraction", () => {
 
   it("rejects non-string stdout entries", () => {
     expect(extractRunStdoutByCase({ std_output_list: ["ok", 1] })).toBeUndefined();
+  });
+
+  it("sends only the per-case stdout when LeetCode lists one", () => {
+    expect(extractRunOutput({ code_output: ["a", "b"], std_output_list: ["a\n", "b\n"] })).toEqual({ stdoutByCase: ["a\n", "b\n"] });
+  });
+
+  it("falls back to joined stdout without a usable per-case list", () => {
+    expect(extractRunOutput({ code_output: ["a", "b"] })).toEqual({ stdout: "a\nb" });
+    expect(extractRunOutput({ code_output: ["a"], std_output_list: ["a", 1] })).toEqual({ stdout: "a" });
+    expect(extractRunOutput({ std_output: "" })).toEqual({});
+    expect(extractRunOutput(null)).toEqual({});
   });
 });

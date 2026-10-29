@@ -1,5 +1,12 @@
 import { capTraceText } from "../core/traceWire.js";
-import { MAX_STDOUT_CASES, MAX_STDOUT_LENGTH } from "../shared/protocol.js";
+import { MAX_STDOUT_CASES, MAX_STDOUT_LENGTH, type Snapshot } from "../shared/protocol.js";
+
+export function extractRunOutput(body: Record<string, unknown> | null): Pick<Snapshot, "stdout" | "stdoutByCase"> {
+  const stdoutByCase = extractRunStdoutByCase(body);
+  if (stdoutByCase !== undefined) return { stdoutByCase };
+  const stdout = extractRunStdout(body);
+  return stdout === undefined ? {} : { stdout };
+}
 
 export function extractRunStdout(body: Record<string, unknown> | null): string | undefined {
   if (!body) return undefined;

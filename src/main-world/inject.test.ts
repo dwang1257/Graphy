@@ -523,9 +523,9 @@ test("publishes a Run immediately with cases split by the parameter count, then 
   expect(page.snapshots()[2]).toMatchObject({
     cases: ["[1,2]\n3", "[4]\n5", "[6,7]\n8"],
     source: "network",
-    stdout: "#graphy current n0",
     stdoutByCase: ["a", "b", "c"],
   });
+  expect(page.snapshots()[2]).not.toHaveProperty("stdout");
 });
 
 test("waits for a terminal check state before publishing stdout", async () => {
@@ -920,9 +920,9 @@ test("strips trace lines from the fetched check response while the snapshot keep
     std_output: "mid\n",
   });
   expect(page.snapshots().at(-1)).toMatchObject({
-    stdout: `user line\n${TRACE_LINE}\n${TRACE_SENTINEL}1 @root=0`,
     stdoutByCase: [`user line\n${TRACE_LINE}\n`, `${TRACE_SENTINEL}1 @root=0\n`],
   });
+  expect(page.snapshots().at(-1)).not.toHaveProperty("stdout");
 });
 
 test("returns the original check response when there is nothing to strip", async () => {

@@ -22,7 +22,7 @@ import {
   splitDataInput,
   type QuestionData,
 } from "./question.js";
-import { extractRunStdout, extractRunStdoutByCase } from "./runResult.js";
+import { extractRunOutput } from "./runResult.js";
 
 interface MonacoModel {
   getValue(): string;
@@ -447,14 +447,10 @@ function completeRun(url: string, body: Record<string, unknown> | null): void {
   const pending = pendingResults.get(checkId);
   if (!pending) return;
   pendingResults.delete(checkId);
-  const stdout = extractRunStdout(body);
-  const stdoutByCase = extractRunStdoutByCase(body);
+  const output = extractRunOutput(body);
   enqueue(pending.state, () => {
     if (!pending.snapshot || pending.sequence !== pending.state.latestRun) return;
-    const snapshot: Snapshot = { ...pending.snapshot, at: Date.now() };
-    if (stdout !== undefined) snapshot.stdout = stdout;
-    if (stdoutByCase !== undefined) snapshot.stdoutByCase = stdoutByCase;
-    commit(pending.state, snapshot);
+    commit(pending.state, { ...pending.snapshot, ...output, at: Date.now() });
   });
 }
 
