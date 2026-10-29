@@ -40,7 +40,6 @@ export interface PanelHostOptions {
 }
 
 const LAUNCHER_INSET_PX = 10;
-const PRELOAD_TIMEOUT_MS = 1500;
 
 const STYLE = `
 :host {
@@ -198,7 +197,6 @@ export class PanelHost {
   private theme: Theme = "light";
   private mode: ThemeMode | null = null;
   private openChosen = false;
-  private cancelPreload: (() => void) | undefined;
   private readonly stopTheme: () => void;
   readonly restored: Promise<boolean>;
 
@@ -246,20 +244,9 @@ export class PanelHost {
     const restored = saved ?? DEFAULT_PANEL;
     this.state = { ...restored, open: this.openChosen ? this.state.open : restored.open };
     if (this.state.open) this.ensureFrame();
-    else this.schedulePreload();
     this.clamp();
     if (this.ready) this.send({ channel: PANEL_CHANNEL, type: "shrunk", shrunk: this.state.shrunk });
     return saved !== null;
-  }
-
-  private schedulePreload(): void {
-    if (typeof window.requestIdleCallback === "function") {
-      const id = window.requestIdleCallback(this.ensureFrame, { timeout: PRELOAD_TIMEOUT_MS });
-      this.cancelPreload = () => window.cancelIdleCallback(id);
-      return;
-    }
-    const id = window.setTimeout(this.ensureFrame, PRELOAD_TIMEOUT_MS);
-    this.cancelPreload = () => window.clearTimeout(id);
   }
 
   private ensureFrame = (): void => {
@@ -519,7 +506,6 @@ export class PanelHost {
     window.removeEventListener("message", this.onMessage);
     window.removeEventListener("resize", this.clamp);
     this.stopTheme();
-    this.cancelPreload?.();
     if (this.moveRaf !== null) cancelAnimationFrame(this.moveRaf);
     document.getElementById(HOST_ID)?.remove();
   }

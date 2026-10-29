@@ -21,7 +21,7 @@ export default defineManifest({
     {
       matches: SITES,
       js: ["src/content/index.ts"],
-      run_at: "document_start",
+      run_at: "document_idle",
     },
   ],
   web_accessible_resources: [

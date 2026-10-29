@@ -137,8 +137,4 @@ function start(): void {
   navigation.addEventListener("currententrychange", onNavigate);
 }
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", start, { once: true });
-} else {
-  start();
-}
+start();

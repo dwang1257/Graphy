@@ -1,5 +1,6 @@
 export const LAYOUT_TIMEOUT_MS = 5000;
 export const PREEMPT_AFTER_MS = 150;
+export const WORKER_IDLE_MS = 60000;
 export const LAYOUT_TIMEOUT_MESSAGE = "This graph took too long to lay out.";
 export const SUPERSEDED_MESSAGE = "A newer layout replaced this one.";
 export const CRASH_MESSAGE = "Graphviz stopped unexpectedly.";
@@ -38,6 +39,7 @@ export function createLayoutClient(
   spawn: () => LayoutPort,
   timeoutMs = LAYOUT_TIMEOUT_MS,
   preemptAfterMs = PREEMPT_AFTER_MS,
+  idleMs = WORKER_IDLE_MS,
 ): LayoutClient {
   let port: LayoutPort | null = null;
   let ready = false;
@@ -45,6 +47,7 @@ export function createLayoutClient(
   let pending: Job | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let patience: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let overdue = false;
 
   const connect = (): LayoutPort => {
@@ -103,8 +106,23 @@ export function createLayoutClient(
     pump();
   };
 
+  const rest = (): void => {
+    clearTimeout(idleTimer);
+    if (!port || running || pending) return;
+    idleTimer = setTimeout(() => {
+      port?.terminate();
+      port = null;
+      ready = false;
+    }, idleMs);
+  };
+
   const pump = (): void => {
-    if (running || !pending) return;
+    if (running) return;
+    if (!pending) {
+      rest();
+      return;
+    }
+    clearTimeout(idleTimer);
     running = pending;
     pending = null;
     try {
@@ -126,6 +144,7 @@ export function createLayoutClient(
     },
     warm() {
       connect();
+      rest();
     },
   };
 }

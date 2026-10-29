@@ -9,6 +9,7 @@ import {
   type LayoutPort,
   type LayoutReply,
   type LayoutRequest,
+  WORKER_IDLE_MS,
   type WorkerMessage,
 } from "./graphviz.js";
 
@@ -429,5 +430,96 @@ describe("createLayoutClient", () => {
     port(1).reply({ output: "A" });
     await flush();
     expect(job.value).toBe("A");
+  });
+
+  it("shuts an idle worker down and respawns it for the next layout", async () => {
+    const layouts = client();
+    const first = outcome(layouts.layout("a"));
+    port(0).ready();
+    port(0).reply({ output: "A" });
+    await flush();
+    expect(first.value).toBe("A");
+    vi.advanceTimersByTime(WORKER_IDLE_MS - 1);
+    expect(port(0).terminated).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(port(0).terminated).toBe(true);
+    const next = outcome(layouts.layout("b", "json"));
+    expect(ports).toHaveLength(2);
+    expect(port(1).requests).toEqual([{ dot: "b", format: "json" }]);
+    port(0).reply({ output: "late" });
+    port(0).crash();
+    port(1).ready();
+    port(1).reply({ output: "B" });
+    await flush();
+    expect(next.value).toBe("B");
+  });
+
+  it("restarts the idle countdown with every layout", async () => {
+    const layouts = client();
+    layouts.warm();
+    port(0).ready();
+    vi.advanceTimersByTime(WORKER_IDLE_MS - 1);
+    const job = outcome(layouts.layout("a"));
+    vi.advanceTimersByTime(1000);
+    port(0).reply({ output: "A" });
+    await flush();
+    expect(job.value).toBe("A");
+    vi.advanceTimersByTime(WORKER_IDLE_MS - 1);
+    expect(port(0).terminated).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(port(0).terminated).toBe(true);
+    expect(ports).toHaveLength(1);
+  });
+
+  it("never shuts the worker down while a layout runs or waits in the queue", async () => {
+    const layouts = client(WORKER_IDLE_MS * 4);
+    layouts.warm();
+    vi.advanceTimersByTime(WORKER_IDLE_MS - 1);
+    const dense = outcome(layouts.layout("dense"));
+    const latest = outcome(layouts.layout("small"));
+    vi.advanceTimersByTime(WORKER_IDLE_MS * 2);
+    port(0).ready();
+    vi.advanceTimersByTime(WORKER_IDLE_MS * 2);
+    expect(port(0).terminated).toBe(false);
+    port(0).reply({ output: "DENSE" });
+    await flush();
+    expect(dense.value).toBe("DENSE");
+    vi.advanceTimersByTime(WORKER_IDLE_MS * 2);
+    expect(port(0).terminated).toBe(false);
+    port(0).reply({ output: "S" });
+    await flush();
+    expect(latest.value).toBe("S");
+    expect(ports).toHaveLength(1);
+    vi.advanceTimersByTime(WORKER_IDLE_MS);
+    expect(port(0).terminated).toBe(true);
+  });
+
+  it("starts the idle countdown after a failed layout leaves the worker running", async () => {
+    const layouts = client();
+    const job = outcome(layouts.layout("a"));
+    port(0).ready();
+    port(0).reply({ error: "syntax error" });
+    await flush();
+    expect(job.error).toBe("syntax error");
+    vi.advanceTimersByTime(WORKER_IDLE_MS);
+    expect(port(0).terminated).toBe(true);
+  });
+
+  it("does not restart a worker that crashed while idle until the next layout", () => {
+    const layouts = client();
+    layouts.warm();
+    port(0).crash();
+    vi.advanceTimersByTime(WORKER_IDLE_MS * 2);
+    expect(ports).toHaveLength(1);
+  });
+
+  it("shuts down a warmed worker that never received a layout", () => {
+    const layouts = client();
+    layouts.warm();
+    vi.advanceTimersByTime(WORKER_IDLE_MS);
+    expect(port(0).terminated).toBe(true);
+    layouts.warm();
+    expect(ports).toHaveLength(2);
+    expect(port(1).terminated).toBe(false);
   });
 });

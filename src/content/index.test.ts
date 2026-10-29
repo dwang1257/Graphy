@@ -88,7 +88,6 @@ function installContentPage(pathname: string, options: { challenge?: boolean } =
     },
   };
   const fakeDocument = {
-    readyState: "complete",
     body: {},
     documentElement: {},
     head: {

@@ -33,13 +33,6 @@ const snapshot = (at: number): Snapshot => ({ cases: ["[1]"], code: "", lang: "c
 
 let dom: Window;
 let frames: Array<FrameRequestCallback | undefined>;
-let idle: Array<IdleRequestCallback | undefined>;
-
-function runIdle(): void {
-  const pending = idle;
-  idle = [];
-  for (const callback of pending) callback?.({ didTimeout: false, timeRemaining: () => 50 });
-}
 
 function runFrame(): void {
   const pending = frames;
@@ -54,13 +47,6 @@ beforeEach(() => {
     settings: { disableCSSFileLoading: true, handleDisabledFileLoadingAsSuccess: true },
   });
   frames = [];
-  idle = [];
-  Object.assign(dom, {
-    requestIdleCallback: (callback: IdleRequestCallback) => idle.push(callback),
-    cancelIdleCallback: (id: number) => {
-      idle[id - 1] = undefined;
-    },
-  });
   storage.initial = null;
   storage.mode = "auto";
   storage.saved = [];
@@ -214,14 +200,14 @@ test("omits the theme mode when the frame loads before restore", async () => {
   host.destroy();
 });
 
-test("preloads the hidden panel once the page is idle after restore", async () => {
+test("does not load the hidden panel until the launcher is reached or the panel opens", async () => {
   dom.document.documentElement.className = "dark";
   const { host, frame, find } = await readyHost();
+  await dom.happyDOM.waitUntilComplete();
   expect(frame.getAttribute("src")).toBeNull();
-  runIdle();
-  expect(frame.getAttribute("src")).toBe(`${FRAME_URL}#theme=dark&mode=auto`);
   expect(find<HTMLDivElement>(".shell").dataset.open).toBe("false");
-  expect(host.isOpen).toBe(false);
+  host.open();
+  expect(frame.getAttribute("src")).toBe(`${FRAME_URL}#theme=dark&mode=auto`);
   host.destroy();
 });
 
@@ -233,11 +219,12 @@ test("preloads the panel when the pointer reaches the launcher", async () => {
   host.destroy();
 });
 
-test("destroy cancels the idle preload", async () => {
-  const { host, frame } = await readyHost();
+test("preloads the panel when the launcher gains focus", async () => {
+  const { host, frame, find } = await readyHost();
+  find<HTMLButtonElement>(".launcher").dispatchEvent(new dom.FocusEvent("focus") as unknown as Event);
+  expect(frame.getAttribute("src")).toBe(`${FRAME_URL}#theme=light&mode=auto`);
+  expect(host.isOpen).toBe(false);
   host.destroy();
-  runIdle();
-  expect(frame.getAttribute("src")).toBeNull();
 });
 
 test("a launcher click before the saved state loads keeps the panel open", async () => {
