@@ -1,4 +1,4 @@
-.viewport svg :is(.graphy-pointer, .graphy-note) {
+.viewport svg :is(.graphy-pointer, .graphy-note, .edge > text) {
   paint-order: stroke;
   stroke: var(--stage-bg, var(--color-paper));
   stroke-width: 3px;
