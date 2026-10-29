@@ -194,13 +194,38 @@ describe("GraphView", () => {
     expect(viewport().style.transform).toBe("translate(52px, 32px) scale(1.6)");
   });
 
-  it("re-attaches the live svg after a frame settles so Chrome lays its text out at the fitted scale", async () => {
+  it("re-attaches the live svg only when the view scale changed so Chrome lays its text out at the new scale", async () => {
     const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
     await show(paint);
+    stageBox(424, 224);
     const svg = container.querySelector("svg");
     const append = vi.spyOn(viewport(), "append");
-    await show(paint, "a", { ...frame });
-    expect(append).toHaveBeenCalledWith(svg);
+    await show(paint, "b");
+    expect(viewport().style.transform).toBe("translate(52px, 32px) scale(1.6)");
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(append).toHaveBeenLastCalledWith(svg);
+
+    await show(paint, "b", { ...frame });
+    await show(paint, "b", { ...frame, visited: [] });
+    await show(paint, "c", { ...frame });
+    expect(append).toHaveBeenCalledTimes(1);
+
+    await show(paint, "c", { ...frame }, drawingOf(300, 75));
+    expect(viewport().style.transform).toBe("translate(12px, 62px) scale(1)");
+    expect(append).toHaveBeenCalledTimes(2);
+
+    const stage = container.querySelector(".stage")!;
+    stage.dispatchEvent(new dom.WheelEvent("wheel", { deltaY: 10, cancelable: true }) as unknown as Event);
+    vi.advanceTimersByTime(16);
+    expect(append).toHaveBeenCalledTimes(2);
+    await show(paint, "c", { ...frame, visited: [] }, drawingOf(300, 75));
+    expect(append).toHaveBeenCalledTimes(3);
+
+    stage.dispatchEvent(new dom.WheelEvent("wheel", { deltaY: 10, cancelable: true }) as unknown as Event);
+    vi.advanceTimersByTime(16);
+    await show(paint, "d", { ...frame, visited: [] }, drawingOf(300, 75));
+    expect(viewport().style.transform).toBe("translate(12px, 62px) scale(1)");
+    expect(append).toHaveBeenCalledTimes(4);
     expect(viewport().children.length).toBe(1);
     expect(container.querySelector("svg")).toBe(svg);
   });

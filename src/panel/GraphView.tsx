@@ -60,6 +60,7 @@ function GraphViewImpl({ drawing, fitKey, paint, visibility = null, traceFrame =
   const canvas = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const view = useRef<View>({ x: 0, y: 0, scale: 1 });
+  const scaleChanged = useRef(true);
   const paintFrame = useRef<number | null>(null);
   const resizeFrame = useRef<number | null>(null);
   const gestureTimer = useRef<number | undefined>(undefined);
@@ -74,6 +75,7 @@ function GraphViewImpl({ drawing, fitKey, paint, visibility = null, traceFrame =
   };
 
   const setView = (next: View, deferPaint = false): void => {
+    if (next.scale !== view.current.scale) scaleChanged.current = true;
     view.current = next;
     if (!deferPaint) {
       paintView();
@@ -140,10 +142,17 @@ function GraphViewImpl({ drawing, fitKey, paint, visibility = null, traceFrame =
 
   const fittedKey = useRef("");
   useLayoutEffect(() => {
-    if (fittedKey.current === fitKey) return;
-    fittedKey.current = fitKey;
-    fit();
-  }, [fitKey, drawing]);
+    if (fittedKey.current !== fitKey) {
+      fittedKey.current = fitKey;
+      fit();
+    } else if (!userMoved.current && overflows()) {
+      fit(view.current.scale);
+    }
+    const root = liveSvg();
+    if (!root || !scaleChanged.current) return;
+    scaleChanged.current = false;
+    root.parentNode?.append(root);
+  }, [fitKey, drawing, visibility, traceFrame]);
 
   useEffect(() => {
     const el = stage.current;
@@ -164,12 +173,6 @@ function GraphViewImpl({ drawing, fitKey, paint, visibility = null, traceFrame =
       }
     };
   }, []);
-
-  useLayoutEffect(() => {
-    if (!userMoved.current && overflows()) fit(view.current.scale);
-    const root = liveSvg();
-    root?.parentNode?.append(root);
-  }, [fitKey, drawing, visibility, traceFrame]);
 
   useLayoutEffect(() => {
     const previous = shownDrawing.current;
