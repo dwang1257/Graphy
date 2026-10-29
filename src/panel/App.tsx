@@ -127,10 +127,13 @@ export function App(): JSX.Element | null {
   );
   const paint = useMemo(
     () => svgPaint(theme, palette, nodeImageUrl, nodeImageInk ?? undefined),
-    [theme, palette, nodeImageUrl, nodeImageInk],
+    [theme, palette.nodeFill, palette.edgeColor, nodeImageUrl, nodeImageInk],
   );
 
-  const traceText = caseIndex === null ? "" : traceTextForCase(snapshot, caseIndex);
+  const traceText = useMemo(
+    () => (caseIndex === null ? "" : traceTextForCase(snapshot, caseIndex)),
+    [snapshot?.stdout, snapshot?.stdoutByCase, caseIndex],
+  );
   const trace = useMemo(
     () => (traceText ? buildTrace(traceText, panes) : EMPTY_TRACE),
     [traceText, panes],

@@ -1,5 +1,6 @@
 import { Window } from "happy-dom";
-import { render } from "preact";
+import { Graphviz } from "@hpcc-js/wasm-graphviz";
+import { options, render, type VNode } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,10 +16,13 @@ const harness = vi.hoisted(() => ({
   drawer: [] as Array<Record<string, unknown>>,
   titleBar: [] as Array<Record<string, unknown>>,
   allowParent: false,
+  graphviz: null as Graphviz | null,
 }));
 
 vi.mock("./graphviz.js", () => ({
-  layout: (dot: string) => Promise.resolve(JSON.stringify({ bb: `0,0,${dot.length},10`, objects: [] })),
+  layout: (dot: string, format: "svg" | "json" = "svg") => Promise.resolve(
+    harness.graphviz ? harness.graphviz.layout(dot, format, "dot") : JSON.stringify({ bb: `0,0,${dot.length},10`, objects: [] }),
+  ),
 }));
 
 vi.mock("./parentOrigin.js", () => ({
@@ -128,6 +132,7 @@ beforeEach(() => {
   harness.drawer.length = 0;
   harness.titleBar.length = 0;
   harness.allowParent = false;
+  harness.graphviz = null;
 });
 
 afterEach(() => {
@@ -342,5 +347,58 @@ describe("App trace playback", () => {
       lastDrawer().onChange((prev) => ({ ...prev, layout: { ...prev.layout, showMatrixIndices: !prev.layout.showMatrixIndices } }));
     });
     expect(meta()).toBe(step);
+  });
+});
+
+describe("App paint", () => {
+  it("repaints nodes and edges for node and edge colors but not for the stage background", async () => {
+    harness.allowParent = true;
+    harness.graphviz = await Graphviz.load();
+    await mount();
+    await load(LIGHT);
+    const payload = {
+      cases: ["[1,2,3]"],
+      code: "",
+      lang: "python3",
+      slug: "invert-binary-tree",
+      source: "editor",
+      at: 1,
+      params: [{ name: "root", type: "TreeNode" }],
+    };
+    await act(async () => {
+      const data = { channel: "graphy:panel", type: "snapshot", payload };
+      window.dispatchEvent(new dom.MessageEvent("message", { data, source: dom as never }) as unknown as Event);
+    });
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+    expect(container.querySelectorAll("svg g.node")).toHaveLength(3);
+    await openDrawer();
+
+    const change = async (update: Partial<Settings["light"]>): Promise<{ nodes: number; edges: number }> => {
+      const counts = { nodes: 0, edges: 0 };
+      const previous = options.vnode;
+      options.vnode = (vnode: VNode) => {
+        const name = typeof vnode.type === "function" ? vnode.type.name : "";
+        if (name === "NodeViewImpl") counts.nodes += 1;
+        if (name === "EdgeViewImpl") counts.edges += 1;
+        previous?.(vnode);
+      };
+      try {
+        await act(async () => {
+          lastDrawer().onChange((prev) => ({ ...prev, light: { ...prev.light, ...update } }));
+        });
+      } finally {
+        options.vnode = previous;
+      }
+      return counts;
+    };
+
+    expect(await change({ background: "#0e101f" })).toEqual({ nodes: 0, edges: 0 });
+    expect(container.querySelector<HTMLElement>(".panel")?.style.getPropertyValue("--stage-bg")).toBe("#0e101f");
+    expect(await change({ nodeFill: "#ffffff" })).toEqual({ nodes: 3, edges: 2 });
+    expect(container.querySelector("svg g.node ellipse[data-graphy-fill=\"nodeFill\"]")?.getAttribute("fill")).toBe("#ffffff");
+    expect(await change({ edgeColor: "#123456" })).toEqual({ nodes: 3, edges: 2 });
+    expect(container.querySelector("svg g.edge path")?.getAttribute("stroke")).toBe("#123456");
   });
 });

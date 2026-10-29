@@ -1,6 +1,6 @@
 import { Graphviz } from "@hpcc-js/wasm-graphviz";
 import { Window } from "happy-dom";
-import { render } from "preact";
+import { options, render, type VNode } from "preact";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildPanes } from "../core/build.js";
@@ -66,7 +66,7 @@ function compare(model: GraphModel, layout: Layout = DEFAULT_LAYOUT): void {
   render(<SceneSvg drawing={drawing} visibility={null} frame={null} paint={PLACEHOLDER_PAINT} />, container);
   const ours = container.querySelector("svg")!;
   for (const name of ["width", "height", "viewBox"]) expect(ours.getAttribute(name)).toBe(reference.getAttribute(name));
-  expect(ours.querySelector("g.graph")?.getAttribute("transform")).toBe(reference.querySelector("g.graph")?.getAttribute("transform"));
+  expect(ours.querySelector("g.graph")?.getAttribute("transform")).toBe(reference.querySelector("g.graph")?.getAttribute("transform")?.replace("scale(1 1) rotate(0) ", ""));
   expect(signature(ours, false)).toEqual(signature(reference, true));
   const titles = (root: Element, selector: string): string[] => [...root.querySelectorAll(selector)].filter((g) => g.querySelector(DRAWN)).map((g) => g.getAttribute("data-graphy-title") ?? g.querySelector("title")?.textContent ?? "");
   expect(titles(ours, "g.node, g.edge")).toEqual(titles(reference, "g.node, g.edge"));
@@ -199,5 +199,36 @@ describe("SceneSvg trace frames", () => {
     const plain = draw(drawing, null, null, svgPaint("dark", DEFAULT_SETTINGS.dark, null, undefined));
     expect(plain.querySelector("#graphy-node-bg")).toBeNull();
     expect(plain.hasAttribute("data-graphy-image-tone")).toBe(false);
+  });
+});
+
+function countRenders(name: string, run: () => void): number {
+  let count = 0;
+  const previous = options.vnode;
+  options.vnode = (vnode: VNode) => {
+    if (typeof vnode.type === "function" && vnode.type.name === name) count += 1;
+    previous?.(vnode);
+  };
+  try {
+    run();
+  } finally {
+    options.vnode = previous;
+  }
+  return count;
+}
+
+describe("SceneSvg re-renders", () => {
+  it("re-renders only the grid cells a trace step changes and matches a fresh render", () => {
+    const { frames, drawing, visibility } = traced("[[2,1,1],[1,1,0],[0,1,1]]", ["List[List[int]]"], "@r=0.0 @r=0.1 1.1=2 @r=-", "matrix");
+    const paint = svgPaint("light", DEFAULT_SETTINGS.light, null, undefined);
+    const container = document.createElement("div") as unknown as HTMLElement;
+    const show = (index: number): void => render(<SceneSvg drawing={drawing} visibility={visibility(index)} frame={frames[index]!} paint={paint} />, container);
+    expect(countRenders("CellViewImpl", () => show(0))).toBe(9);
+    expect([1, 2, 3, 4].map((index) => countRenders("CellViewImpl", () => show(index)))).toEqual([1, 2, 1, 1]);
+    for (const index of [0, 2, 3, 4, 1]) {
+      show(index);
+      expect(container.innerHTML).toBe(draw(drawing, visibility(index), frames[index]!, paint).outerHTML);
+    }
+    render(null, container);
   });
 });

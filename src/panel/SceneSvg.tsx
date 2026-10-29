@@ -106,7 +106,15 @@ function marks(id: string, state: string | undefined, prims: readonly Prim[], in
   return { "data-graphy-id": id, "data-graphy-state": state, "data-graphy-tone": paintTone(firstFill(prims, ink, fill), imageTone) };
 }
 
-function CellView({ cell, ink, state, label, imageTone }: { cell: DrawnCell; ink: Ink; state?: string; label?: string; imageTone: PaintTone | null }): JSX.Element {
+interface CellProps {
+  cell: DrawnCell;
+  ink: Ink;
+  state: string | undefined;
+  label: string | undefined;
+  imageTone: PaintTone | null;
+}
+
+function CellViewImpl({ cell, ink, state, label, imageTone }: CellProps): JSX.Element {
   const cellRole = label === undefined ? undefined : isFilledText(label) ? "cellFill" : "cellEmptyFill";
   const fillOf = (prim: Prim): PaintRole | undefined => {
     if (!cellRole || prim.kind !== "polygon") return undefined;
@@ -121,6 +129,8 @@ function CellView({ cell, ink, state, label, imageTone }: { cell: DrawnCell; ink
   );
 }
 
+const CellView = memo(CellViewImpl);
+
 interface NodeProps {
   node: DrawnNode;
   paint: SvgPaint;
@@ -133,7 +143,7 @@ interface NodeProps {
 }
 
 function NodeViewImpl({ node, paint, hidden, state, label, imageTone, cellStates, cellLabels }: NodeProps): JSX.Element {
-  const ink: Ink = { paint, nodeShape: true };
+  const ink = useMemo<Ink>(() => ({ paint, nodeShape: true }), [paint]);
   const prims = node.items.filter((item): item is Prim => item.kind !== "cell");
   const firstText = node.items.findIndex((item) => item.kind === "text");
   return (
@@ -165,7 +175,7 @@ function swapFor(role: FrameEdge["role"] | null): Swap | undefined {
 }
 
 function EdgeViewImpl({ edge, paint, directed, hidden, reversed, role, active }: EdgeProps): JSX.Element {
-  const ink: Ink = { paint, swap: swapFor(role), nodeShape: false };
+  const ink = useMemo<Ink>(() => ({ paint, swap: swapFor(role), nodeShape: false }), [paint, role]);
   const path: EdgePath = edgePath(edge, reversed);
   const [from, to] = reversed ? [edge.to, edge.from] : [edge.from, edge.to];
   return (
@@ -215,7 +225,7 @@ function SceneSvgImpl({ drawing, visibility, frame, paint }: Props): JSX.Element
           </pattern>
         </defs>
       )}
-      <g class="graph" transform={`scale(1 1) rotate(0) translate(${num(translate[0])} ${num(translate[1])})`}>
+      <g class="graph" transform={`translate(${num(translate[0])} ${num(translate[1])})`}>
         {drawing.items.map((item) => {
           if (item.kind === "node") {
             const { node } = item;
