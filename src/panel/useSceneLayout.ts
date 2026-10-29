@@ -135,13 +135,12 @@ export function useSceneLayout(options: SceneLayoutOptions): SceneLayout {
   const kick = useRef(() => {});
 
   useEffect(() => {
-    cache.retain(new Set(bases.current));
-  }, [panes]);
-
-  useEffect(() => {
     if (!jobs) return;
     const base = jobs.dot(0);
-    if (base) bases.current = [base, ...bases.current.filter((dot) => dot !== base)].slice(0, MAX_KEPT_BASES);
+    if (base && base !== bases.current[0]) {
+      cache.retain(new Set(bases.current));
+      bases.current = [base, ...bases.current.filter((dot) => dot !== base)].slice(0, MAX_KEPT_BASES);
+    }
     let cancelled = false;
     let running = false;
     const count = jobs.plan.segments.length;

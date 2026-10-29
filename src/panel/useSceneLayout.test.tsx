@@ -167,6 +167,16 @@ describe("useSceneLayout", () => {
     expect(latest.isReady(1)).toBe(false);
   });
 
+  it("keeps trace layouts when the same case is rebuilt with new panes", async () => {
+    await show(swap, 0);
+    await drain(MAX_CACHED_DRAWINGS);
+    expect(latest.isReady(1)).toBe(true);
+    const rebuilt: Pane[] = [{ id: "a", title: "root", model: parseBinaryTree([1, 2, 3], "root", "a") }];
+    await show(buildTrace(`${TRACE_SENTINEL}0 0 0<2,0>1 @p=1`, rebuilt), 1, layout, rebuilt);
+    expect(pending).toHaveLength(0);
+    expect(latest.isReady(1)).toBe(true);
+  });
+
   it("reports a failed layout instead of drawing a stale one", async () => {
     await show(EMPTY_TRACE, 0);
     const job = pending.shift()!;
