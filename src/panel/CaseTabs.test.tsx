@@ -134,4 +134,25 @@ describe("CaseTabs", () => {
     expect(indicator.style.transform).toBe("translate(40px, 0px) scaleX(52)");
     expect(container.querySelector(".case-pill-custom")).toBeNull();
   });
+
+  it("re-measures the indicator when a tab resizes, such as after the web font loads", async () => {
+    const observed: Element[] = [];
+    let notify = (): void => undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) {
+        notify = callback;
+      }
+      observe(target: Element): void {
+        observed.push(target);
+      }
+      disconnect(): void {}
+    });
+    let width = 50;
+    Object.defineProperty(dom.HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => width });
+    const { tabs } = await mount(0);
+    expect(observed).toEqual(expect.arrayContaining(tabs));
+    width = 54;
+    await act(async () => notify());
+    expect(container.querySelector<HTMLElement>(".case-indicator")!.style.transform).toContain("scaleX(54)");
+  });
 });

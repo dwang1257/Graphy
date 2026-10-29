@@ -68,6 +68,7 @@ function CaseTabsView({ count, selection, onChange }: Props): JSX.Element {
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(place);
     observer.observe(list);
+    for (const tab of tabRefs.current) if (tab) observer.observe(tab);
     return () => observer.disconnect();
   }, [selectedPosition, total]);
 
