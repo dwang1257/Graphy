@@ -17,6 +17,7 @@ def __graphy_install(G):
     import builtins
     import functools
     from collections import deque
+    from operator import is_
     from time import perf_counter
 
     S = "${PYTHON_SENTINEL}"
@@ -96,6 +97,7 @@ def __graphy_install(G):
         st.graphed = False
         st.glabels = set()
         st.nsnap = {}
+        st.nraw = {}
         st.cshown = {}
         st.chold = {}
         st.ccur = None
@@ -944,8 +946,12 @@ def __graphy_install(G):
                     out.add("$" + lb)
         return out
 
+    def same(a, b):
+        return a is b or (a is not None and b is not None and len(a) == len(b) and all(map(is_, a, b)))
+
     def notes(loc):
         snaps = st.nsnap
+        raws = st.nraw
         for k in st.ast.keyed:
             v = loc.get(k)
             if v is None or id(v) in st.inputs:
@@ -953,13 +959,22 @@ def __graphy_install(G):
             if type(v) is list:
                 if len(v) > MAX_SCAN or (v and type(v[0]) is bool):
                     continue
-                items = enumerate(v)
+                ks = None
+                vs = v
             elif isinstance(v, dict):
                 if len(v) > MAX_SCAN:
                     continue
-                items = v.items()
+                ks = v
+                vs = v.values()
             else:
                 continue
+            rw = raws.get(k)
+            if rw is not None and same(rw[0], ks) and same(rw[1], vs):
+                continue
+            ks = None if ks is None else list(ks)
+            vs = list(vs)
+            raws[k] = (ks, vs)
+            items = enumerate(vs) if ks is None else zip(ks, vs)
             cur = {}
             for key, val in items:
                 tv = type(val)

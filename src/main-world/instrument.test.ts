@@ -811,6 +811,49 @@ class Solution:
     expect(trace.frames.at(-1)!.notes.dist).toEqual({ a0: "1", a1: "0", a2: "1", a3: "2" });
   });
 
+  it("refreshes notes after in-place edits, reassignments, and equal values of another type", () => {
+    const code = `class Solution:
+    def countComponents(self, n: int, edges: List[List[int]]) -> int:
+        cost = [0] * n
+        tag = {}
+        for a, b in edges:
+            cost[a] = 2
+            tag[b] = "x"
+        cost[0] = 2.0
+        cost = [2.0] + cost[1:]
+        cost[1] = 3
+        cost = [0] * n
+        tag[1] = "y"
+        tag = dict(tag)
+        del tag[1]
+        tag[1.0] = "y"
+        tag[1] = "z"
+        tag = {1: "z"}
+        cost[2] = 0.0
+        return n
+`;
+    const [result] = runCases(code, "countComponents", [[3, [[0, 1], [2, 1]]]], ["raw", "raw"]);
+    expect(result!.err).toBeNull();
+    const ops = result!.stdout.split(/[ ,\n]/).filter((op) => op.startsWith("%"));
+    expect(ops).toEqual([
+      "%cost:$0=0",
+      "%cost:$1=0",
+      "%cost:$2=0",
+      "%cost:$0=2",
+      "%tag:$1=x",
+      "%cost:$2=2",
+      "%cost:$0=2.0",
+      "%cost:$1=3",
+      "%cost:$0=0",
+      "%cost:$1=0",
+      "%cost:$2=0",
+      "%tag:$1=y",
+      "%tag:$1=",
+      "%tag:$1=z",
+      "%cost:$2=0.0",
+    ]);
+  });
+
   it("tags Clone Graph nodes by object and leaves the copies alone", () => {
     const code = `class Solution:
     def cloneGraph(self, node: Optional['Node']) -> Optional['Node']:
