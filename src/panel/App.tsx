@@ -125,9 +125,10 @@ export function App(): JSX.Element | null {
     () => (palette.nodeBackgroundImage ? objectUrlFor(palette.nodeBackgroundImage) : null),
     [palette.nodeBackgroundImage],
   );
+  const { nodeFill, edgeColor } = palette;
   const paint = useMemo(
-    () => svgPaint(theme, palette, nodeImageUrl, nodeImageInk ?? undefined),
-    [theme, palette.nodeFill, palette.edgeColor, nodeImageUrl, nodeImageInk],
+    () => svgPaint(theme, { nodeFill, edgeColor }, nodeImageUrl, nodeImageInk ?? undefined),
+    [theme, nodeFill, edgeColor, nodeImageUrl, nodeImageInk],
   );
 
   const traceText = useMemo(

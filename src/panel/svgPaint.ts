@@ -20,7 +20,9 @@ function safeColor(value: string): string {
   return SAFE_COLOR.test(color) ? color : FALLBACK_COLOR;
 }
 
-export function paintColors(theme: Theme, palette: Palette): PaintColors {
+export type PaintPalette = Pick<Palette, "nodeFill" | "edgeColor">;
+
+export function paintColors(theme: Theme, palette: PaintPalette): PaintColors {
   const colors = THEME_COLORS[theme];
   const rootFill = safeColor(rootFillFor(theme, palette.nodeFill));
   return {
@@ -42,7 +44,7 @@ export function paintColors(theme: Theme, palette: Palette): PaintColors {
   };
 }
 
-export function svgPaint(theme: Theme, palette: Palette, nodeImageUrl: string | null, nodeInk: string | undefined): SvgPaint {
+export function svgPaint(theme: Theme, palette: PaintPalette, nodeImageUrl: string | null, nodeInk: string | undefined): SvgPaint {
   return {
     colors: paintColors(theme, palette),
     nodeImage: nodeImageUrl ? { url: nodeImageUrl, ink: nodeInk } : null,
