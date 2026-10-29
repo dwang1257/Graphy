@@ -119,8 +119,20 @@ describe("graph edges", () => {
       edges: [{ from: "a0", to: "a1", role: "normal", label: "4", undirected: true }],
     }), options);
 
+    expect(dot).toContain('splines="line"');
     expect(dot).toContain('layout="neato", overlap="false", pack="true"');
     expect(dot).toContain('"a0" -> "a1" [id="s:a0>a1", label="4", dir="none"]');
+  });
+
+  it("keeps curved splines for graphs laid out by dot", () => {
+    const dot = emitDot(model({
+      kind: "graph",
+      nodes: [{ id: "a0", label: "0", role: "normal" }, { id: "a1", label: "1", role: "normal" }],
+      edges: [{ from: "a0", to: "a1", role: "normal" }],
+    }), options);
+
+    expect(dot).toContain('splines="spline"');
+    expect(dot).not.toContain("layout=");
   });
 
   it("pads the weights of reciprocal and parallel edges so they do not run together", () => {

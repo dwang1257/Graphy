@@ -20,7 +20,7 @@ export function emitDot(model: GraphModel, options: EmitOptions): string {
     `  graph [${attrs({
       bgcolor: "transparent",
       rankdir: "TB",
-      splines: "spline",
+      splines: model.engine ? "line" : "spline",
       nodesep: 0.35,
       ranksep: 0.45,
       fontname: FONT,
