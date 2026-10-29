@@ -78,7 +78,12 @@ async function send(payload: Snapshot): Promise<void> {
       origin: "https://leetcode.com",
     }) as unknown as Event);
   });
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  await vi.waitFor(async () => {
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    const key = seen.views.at(-1)?.fitKey ?? "";
+    expect(key.startsWith(`${payload.slug}:`) && key.includes(`:${payload.cases[0]}:`)).toBe(true);
+  }, { timeout: 5000, interval: 0 });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 }
 
 beforeEach(async () => {
