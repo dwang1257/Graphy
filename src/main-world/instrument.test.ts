@@ -114,6 +114,7 @@ interface CaseResult {
   err: string | null;
   clean: boolean;
   seconds: number;
+  cpu: number;
 }
 
 type Conv = "tree" | "list" | "graph" | "raw";
@@ -130,13 +131,15 @@ for c in cases:
     err = None
     ret = None
     start = time.perf_counter()
+    cpu = time.process_time()
     try:
         ret = getattr(Solution(), ${JSON.stringify(method)})(*args)
     except Exception as e:
         err = type(e).__name__
     seconds = time.perf_counter() - start
+    cpu = time.process_time() - cpu
     sys.stdout = real
-    print(json.dumps({"stdout": buf.getvalue(), "ret": ser(ret), "err": err, "clean": clean(), "seconds": seconds}))
+    print(json.dumps({"stdout": buf.getvalue(), "ret": ser(ret), "err": err, "clean": clean(), "seconds": seconds, "cpu": cpu}))
 `;
   const file = join(dir, `case-${Math.random().toString(36).slice(2)}.py`);
   writeFileSync(file, `${PRELUDE}\n${instrument ? instrumentPython(code) : code}\n${driver}`);
@@ -1666,7 +1669,10 @@ describe.skipIf(!PYTHON)("python tracer data tracking", () => {
         return best
 `;
     const grid = Array.from({ length: 30 }, (_, r) => Array.from({ length: 30 }, (_, c) => ((r * 7 + c * 13) % 5 < 3 ? 1 : 0)));
-    const { trace } = gridTrace(code, "maxAreaOfIsland", [grid]);
+    const traced = instrumentPython(code).replace("BUDGET = 0.25", "BUDGET = 60");
+    const [result] = runCases(traced, "maxAreaOfIsland", [[grid]], ["raw"], false);
+    expect(result!.cpu).toBeLessThan(0.25);
+    const trace = buildTrace(result!.stdout, [gridPane(grid)]);
     expect(trace.truncated).toBe(false);
     const ones = grid.flatMap((row, r) => row.flatMap((v, c) => (v ? [`a${r}.${c}`] : [])));
     expect([...trace.frames.at(-1)!.visited].sort()).toEqual(ones.sort());
