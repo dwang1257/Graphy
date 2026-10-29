@@ -1,6 +1,3 @@
-import graphvizWorkerUrl from "./graphviz.worker.ts?worker&url";
-import { cachedLayouts, createLayoutCache } from "./layoutCache.js";
-
 export const LAYOUT_TIMEOUT_MS = 5000;
 export const PREEMPT_AFTER_MS = 150;
 export const LAYOUT_TIMEOUT_MESSAGE = "This graph took too long to lay out.";
@@ -133,8 +130,7 @@ export function createLayoutClient(
   };
 }
 
-const workerClient = createLayoutClient(() => new Worker(graphvizWorkerUrl, { type: "module" }));
-const client = import.meta.env.PROD ? cachedLayouts(workerClient, createLayoutCache(), graphvizWorkerUrl) : workerClient;
+const client = createLayoutClient(() => new Worker(new URL("./graphviz.worker.ts", import.meta.url), { type: "module" }));
 
 export function layout(dot: string, format: LayoutFormat = "svg"): Promise<string> {
   return client.layout(dot, format);
