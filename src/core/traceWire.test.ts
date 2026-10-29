@@ -64,6 +64,29 @@ describe("stripCheckBody", () => {
     })).toEqual({ code_output: [`x${S}y weird`], std_output_list: [`x${S}y weird\n`], std_output: `x${S}yafter` });
     expect(stripCheckBody({ std_output: `a${S}b\n` })).toBeNull();
   });
+
+  it("returns null for sentinel text, non-string entries, and other field types that hold no trace", () => {
+    expect(stripCheckBody({
+      code_output: [`x${S}y`, 1, null, ""],
+      std_output_list: [`${S}x`, { a: 1 }],
+      std_output: ["not", "a string"],
+    })).toBeNull();
+    expect(stripCheckBody({ code_output: `a${S}b`, std_output_list: "not a list", std_output: 3 })).toBeNull();
+  });
+
+  it("changes only the fields that held a trace and keeps key order", () => {
+    const list = ["plain"];
+    const body = { std_output: `${S}0 1`, state: "SUCCESS", std_output_list: list, code_output: `a${S}0 1` };
+    const cleaned = stripCheckBody(body);
+    expect(cleaned).toEqual({ std_output: "", state: "SUCCESS", std_output_list: ["plain"], code_output: "a" });
+    expect(Object.keys(cleaned ?? {})).toEqual(Object.keys(body));
+    expect(cleaned?.std_output_list).toBe(list);
+    expect(body.std_output).toBe(`${S}0 1`);
+  });
+
+  it("keeps non-string entries in place around stripped ones", () => {
+    expect(stripCheckBody({ code_output: [1, `${S}0 1`, null, `k${S}0 2`] })).toEqual({ code_output: [1, null, "k"] });
+  });
 });
 
 describe("capTraceText", () => {

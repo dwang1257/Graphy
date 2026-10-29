@@ -11,26 +11,38 @@ export function traceLines(text: string): string[] {
   });
 }
 
-function strip(text: string): string {
-  return text.includes(TRACE_SENTINEL) ? text.replace(TRACE_TAIL, "") : text;
+function strip(text: string): string | null {
+  if (!text.includes(TRACE_SENTINEL)) return null;
+  const out = text.replace(TRACE_TAIL, "");
+  return out === text ? null : out;
 }
 
-function stripList(list: unknown[], dropTraceOnly: boolean): unknown[] {
-  return list.flatMap((entry) => {
-    if (typeof entry !== "string") return [entry];
-    if (dropTraceOnly && entry.startsWith(TRACE_SENTINEL) && strip(entry) === "") return [];
-    return [strip(entry)];
-  });
+function stripList(list: unknown[], dropTraceOnly: boolean): unknown[] | null {
+  let changed = false;
+  const out: unknown[] = [];
+  for (const entry of list) {
+    if (typeof entry !== "string") {
+      out.push(entry);
+      continue;
+    }
+    const text = strip(entry);
+    if (text === null) out.push(entry);
+    else if (!dropTraceOnly || text !== "" || !entry.startsWith(TRACE_SENTINEL)) out.push(text);
+    changed ||= text !== null;
+  }
+  return changed ? out : null;
 }
 
 export function stripCheckBody(body: Record<string, unknown>): Record<string, unknown> | null {
-  const cleaned: Record<string, unknown> = { ...body };
+  const changes: Record<string, unknown> = {};
   const code = body.code_output;
-  if (typeof code === "string") cleaned.code_output = strip(code);
-  else if (Array.isArray(code)) cleaned.code_output = stripList(code, true);
-  if (Array.isArray(body.std_output_list)) cleaned.std_output_list = stripList(body.std_output_list, false);
-  if (typeof body.std_output === "string") cleaned.std_output = strip(body.std_output);
-  return JSON.stringify(cleaned) === JSON.stringify(body) ? null : cleaned;
+  const codeOutput = typeof code === "string" ? strip(code) : Array.isArray(code) ? stripList(code, true) : null;
+  if (codeOutput !== null) changes.code_output = codeOutput;
+  const list = Array.isArray(body.std_output_list) ? stripList(body.std_output_list, false) : null;
+  if (list !== null) changes.std_output_list = list;
+  const text = typeof body.std_output === "string" ? strip(body.std_output) : null;
+  if (text !== null) changes.std_output = text;
+  return Object.keys(changes).length === 0 ? null : { ...body, ...changes };
 }
 
 export function capTraceText(text: string, max: number): string {
