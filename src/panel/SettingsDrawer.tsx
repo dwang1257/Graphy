@@ -41,7 +41,7 @@ interface SegmentItem<T extends string> {
 
 export const DRAWER_EXIT_MS = 120;
 
-const UNDO_MS = 8000;
+export const UNDO_MS = 8000;
 
 const THEME_LABELS: Record<ThemeMode, string> = { auto: "Auto", light: "Light", dark: "Dark" };
 
@@ -520,6 +520,7 @@ const DrawerFooter = memo(function DrawerFooter(props: {
   useEffect(() => () => clearTimeout(undoTimer.current), []);
 
   const onClick = (): void => {
+    if (!pending && atDefaults) return;
     clearTimeout(undoTimer.current);
     if (pending) {
       setUndo(null);
@@ -527,7 +528,6 @@ const DrawerFooter = memo(function DrawerFooter(props: {
       onReset();
       return;
     }
-    if (atDefaults) return;
     setUndo({ mode, palette });
     undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
     onChange((prev) => ({ ...prev, [mode]: defaults }));

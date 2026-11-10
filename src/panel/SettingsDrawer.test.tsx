@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { DARK, DEFAULT_SETTINGS, EMPTY_LIBRARY, LIGHT, resolveTheme, type Settings, type Theme } from "../settings/schema.js";
 import { hexToHsv, hsvToHex } from "./colorMath.js";
 import { readImageDataUrl } from "./imageUpload.js";
-import { DRAWER_EXIT_MS, SettingsDrawer, type SettingsUpdate } from "./SettingsDrawer.js";
+import { DRAWER_EXIT_MS, SettingsDrawer, UNDO_MS, type SettingsUpdate } from "./SettingsDrawer.js";
 import { STYLE_DRAWER_ID } from "./styleOptions.js";
 
 const PICKED_IMAGE = "data:image/webp;base64,BBBB";
@@ -629,6 +629,28 @@ describe("SettingsDrawer", () => {
     expect(container.querySelector(".style-drawer-status")?.textContent).toBe("Light colors restored to defaults.");
     await click(button("Undo reset"));
     expect(apply(onChange, custom).light).toEqual(custom.light);
+  });
+
+  it("still expires a pending undo after the other theme's disabled reset is clicked", async () => {
+    const custom: Settings = { ...DEFAULT_SETTINGS, mode: "light", light: { ...LIGHT, nodeFill: "#123456" } };
+    const { onChange } = await mount({ settings: custom });
+    await click(button("Reset Light theme"));
+    const afterReset = apply(onChange, custom);
+    const show = async (activePalette: Theme): Promise<void> => {
+      await act(async () => {
+        render(<SettingsDrawer settings={afterReset} activePalette={activePalette} onChange={onChange} onClose={vi.fn()} />, container);
+      });
+    };
+
+    await show("dark");
+    await click(button("Reset Dark theme"));
+    await act(async () => {
+      vi.advanceTimersByTime(UNDO_MS);
+    });
+    await show("light");
+
+    expect(container.querySelector(".style-drawer-status")?.textContent).toBe("");
+    expect(button("Reset Light theme").getAttribute("aria-disabled")).toBe("true");
   });
 
   it("disables reset when the active theme already uses defaults", async () => {
