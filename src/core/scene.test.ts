@@ -218,6 +218,19 @@ describe("graph scenes", () => {
     expect(model.edges.map((edge) => [edge.from, edge.to, edge.undirected])).toEqual([["a0", "a1", true], ["a1", "a2", true]]);
   });
 
+  it("uses dot and keeps directed edges when a graph edge list is marked directed", () => {
+    const pane: Pane = {
+      id: "a",
+      title: "edges",
+      model: parseGraph([[1, 2], [0, 3], [1, 4], [2, 3], [1, 3]], "a", { name: "edges", directed: true }),
+    };
+    const model = sceneModel([pane], initialTopology([pane]), opts);
+
+    expect(model.kind).toBe("graph");
+    expect(model.engine).toBeUndefined();
+    expect(model.edges.every((edge) => edge.undirected === undefined)).toBe(true);
+  });
+
   it("keeps dot for directed graphs and titles graphs that share the stage", () => {
     const graph: Pane = { id: "b", title: "prerequisites", model: parseGraph([[1, 0]], "b", { name: "prerequisites" }) };
     const model = sceneModel([treePane([1, 2]), graph], initialTopology([treePane([1, 2]), graph]), opts);

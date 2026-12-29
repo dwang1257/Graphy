@@ -302,6 +302,7 @@ describe("graph panes", () => {
     const result = buildPanes("4\n[[1,0],[2,0]]", sig("canFinish", [["numCourses", "int"], ["prerequisites", "List[List[int]]"]]));
 
     expect(result.failures).toEqual([]);
+    expect(result.detected).toEqual([undefined, "directed-graph"]);
     expect(result.panes.map((pane) => [pane.id, pane.model.kind, pane.model.nodes.length, pane.model.edges.length])).toEqual([["b", "graph", 4, 2]]);
   });
 
@@ -315,6 +316,29 @@ describe("graph panes", () => {
     const result = buildPanes("[[0,1],[1,2]]", null, { kinds: ["graph"] });
 
     expect(result.panes[0]?.model.edges.map((edge) => `${edge.from}-${edge.to}`)).toEqual(["a0-a1", "a1-a2"]);
+  });
+
+  it("lets directed and undirected graph choices override auto-detected directedness", () => {
+    const dag = sig("findSmallestSetOfVertices", [["n", "int"], ["edges", "List[List[int]]"]]);
+    const auto = buildPanes("5\n[[1,2],[0,3],[1,4],[2,3],[1,3]]", dag);
+    expect(auto.detected).toEqual([undefined, "undirected-graph"]);
+    expect(auto.panes[0]?.model.directed).toBe(false);
+
+    const directed = buildPanes("5\n[[1,2],[0,3],[1,4],[2,3],[1,3]]", dag, { override: "directed-graph" });
+    expect(directed.panes[0]?.model.directed).toBe(true);
+    expect(directed.panes[0]?.model.edges.every((edge) => !edge.undirected)).toBe(true);
+
+    const custom = buildPanes("[[1,2],[0,3],[1,4],[2,3],[1,3]]", null, { kinds: ["directed-graph"] });
+    expect(custom.panes[0]?.model.directed).toBe(true);
+    expect(custom.panes[0]?.model.edges.map((edge) => `${edge.from}>${edge.to}`)).toEqual(["a1>a2", "a0>a3", "a1>a4", "a2>a3", "a1>a3"]);
+
+    const course = sig("canFinish", [["numCourses", "int"], ["prerequisites", "List[List[int]]"]]);
+    const undirected = buildPanes("4\n[[1,0],[2,0]]", course, { override: "undirected-graph" });
+    expect(undirected.panes[0]?.model.directed).toBe(false);
+    expect(undirected.panes[0]?.model.edges.every((edge) => edge.undirected === true)).toBe(true);
+
+    expect(detectKinds(["5", "[[1,2],[0,3]]"], dag)).toEqual([undefined, "undirected-graph"]);
+    expect(detectKinds(["4", "[[1,0],[2,0]]"], course)).toEqual([undefined, "directed-graph"]);
   });
 });
 

@@ -21,6 +21,7 @@ export interface GraphOptions {
   name?: string;
   type?: string;
   count?: number;
+  directed?: boolean;
 }
 
 const ONE_INDEXED_NAMES = ["times", "trust", "paths"];
@@ -118,28 +119,11 @@ function edgeLabels(rows: LCValue[][], { count, name, title }: GraphOptions): LC
   return [...Array.from({ length: count }, (_, i) => i + base), ...ends];
 }
 
-export function parseGraph(value: LCValue, paneId: string, options: GraphOptions = {}): GraphModel {
-  const model = emptyModel("graph", options.title);
-  const build: Builder = { model, ids: new Map(), paneId };
-  const form = graphForm(value, options);
-  if (!form || !isArray(value)) {
-    if (value !== null && value !== undefined) throw new Error(`${options.title ?? "Input"} is not a valid graph.`);
-    return model;
-  }
-  const rows = value as LCValue[][];
+function directedEdgeList(options: GraphOptions): boolean {
+  return has(DIRECTED_EDGE_NAMES, options.name) && !(options.name === "paths" && options.count !== undefined);
+}
 
-  if (form === "edges") {
-    model.directed = has(DIRECTED_EDGE_NAMES, options.name) && !(options.name === "paths" && options.count !== undefined);
-    for (const label of edgeLabels(rows, options)) node(build, label);
-    for (const row of rows) {
-      const weight = row.length > 2 ? scalarText(row[2] ?? null) : undefined;
-      edge(build, node(build, row[0] ?? null), node(build, row[1] ?? null), weight);
-    }
-    return model;
-  }
-
-  const base = NODE_TYPE.test(options.type ?? "") ? 1 : 0;
-  rows.forEach((_, i) => node(build, i + base));
+function adjacencyPairs(rows: LCValue[][], form: "adjacency" | "matrix", base: number): Array<[number, number]> {
   const pairs: Array<[number, number]> = [];
   rows.forEach((row, i) => {
     row.forEach((v, j) => {
@@ -150,7 +134,43 @@ export function parseGraph(value: LCValue, paneId: string, options: GraphOptions
       }
     });
   });
-  model.directed = !symmetric(pairs);
+  return pairs;
+}
+
+export function isDirectedGraph(value: LCValue, options: GraphOptions = {}): boolean {
+  if (options.directed !== undefined) return options.directed;
+  const form = graphForm(value, options);
+  if (!form || !isArray(value)) return true;
+  if (form === "edges") return directedEdgeList(options);
+  const base = NODE_TYPE.test(options.type ?? "") ? 1 : 0;
+  return !symmetric(adjacencyPairs(value as LCValue[][], form, base));
+}
+
+export function parseGraph(value: LCValue, paneId: string, options: GraphOptions = {}): GraphModel {
+  const model = emptyModel("graph", options.title);
+  const build: Builder = { model, ids: new Map(), paneId };
+  const form = graphForm(value, options);
+  if (!form || !isArray(value)) {
+    if (value !== null && value !== undefined) throw new Error(`${options.title ?? "Input"} is not a valid graph.`);
+    if (options.directed !== undefined) model.directed = options.directed;
+    return model;
+  }
+  const rows = value as LCValue[][];
+
+  if (form === "edges") {
+    model.directed = options.directed ?? directedEdgeList(options);
+    for (const label of edgeLabels(rows, options)) node(build, label);
+    for (const row of rows) {
+      const weight = row.length > 2 ? scalarText(row[2] ?? null) : undefined;
+      edge(build, node(build, row[0] ?? null), node(build, row[1] ?? null), weight);
+    }
+    return model;
+  }
+
+  const base = NODE_TYPE.test(options.type ?? "") ? 1 : 0;
+  rows.forEach((_, i) => node(build, i + base));
+  const pairs = adjacencyPairs(rows, form, base);
+  model.directed = options.directed ?? !symmetric(pairs);
   const seen = new Set<string>();
   for (const [a, b] of pairs) {
     const key = model.directed || a <= b ? `${a}>${b}` : `${b}>${a}`;

@@ -1,4 +1,4 @@
-import { isStructureKind, type StructureKind } from "./types.js";
+import { isGraphKind, isStructureKind, type StructureKind } from "./types.js";
 import { OPAQUE_TYPE, type SigParam } from "./signature.js";
 import { isArray, isNestedArray, isStringGrid, type LCValue } from "./parse/value.js";
 import { GRAPH_NAMES, NODE_TYPE, graphForm, isAdjacencyList, type GraphOptions } from "./parse/graph.js";
@@ -70,7 +70,7 @@ export function isScalarType(type: string): boolean {
 
 export function fitsKind(kind: StructureKind, value: LCValue, graph: GraphOptions = {}): boolean {
   if (value === null) return true;
-  if (kind === "graph") return graphForm(value, graph) !== undefined;
+  if (isGraphKind(kind)) return graphForm(value, graph) !== undefined;
   if (kind === "random-list") return isRandomList(value);
   if (kind === "nary-tree") return isNaryTree(value);
   if (!isArray(value)) return false;

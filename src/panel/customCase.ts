@@ -2,7 +2,7 @@ import { detectKinds } from "../core/build.js";
 import { detectRole, isScalarType, structureKindOf } from "../core/detect.js";
 import { scanInputValues } from "../core/parse/value.js";
 import type { SigParam, Signature } from "../core/signature.js";
-import { PANE_IDS, type KindChoice, type StructureKind } from "../core/types.js";
+import { PANE_IDS, isGraphKind, type KindChoice, type StructureKind } from "../core/types.js";
 
 export type FieldKind = "auto" | KindChoice;
 
@@ -143,7 +143,7 @@ function placeholderFor(param: SigParam | undefined): string {
   if (!param) return "[1,2,3,null,4]";
   const depth = param.type.match(ARRAY_MARK)?.length ?? 0;
   const kind = structureKindOf(detectRole(param, []));
-  if (kind === "graph") return "[[0,1],[1,2]]";
+  if (isGraphKind(kind)) return "[[0,1],[1,2]]";
   if (kind === "matrix" || depth > 1) return "[[1,0],[0,1]]";
   if (kind && depth === 1) return "[[1,4],[2,3]]";
   if (kind === "binary-tree") return "[1,2,3,null,4]";
