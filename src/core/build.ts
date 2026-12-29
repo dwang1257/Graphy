@@ -2,7 +2,7 @@ import { detectRole, fitsKind, structureKindOf, type Role } from "./detect.js";
 import { parseBinaryTree } from "./parse/binaryTree.js";
 import { parseLinkedLists } from "./parse/linkedList.js";
 import { parseMatrix } from "./parse/matrix.js";
-import { COUNT_NAMES, parseGraph, type GraphOptions } from "./parse/graph.js";
+import { COUNT_NAMES, isDirectedGraph, parseGraph, type GraphOptions } from "./parse/graph.js";
 import { parseRandomList } from "./parse/randomList.js";
 import { parseNaryTree } from "./parse/naryTree.js";
 import { isArray, isNestedArray, parseInputResult, type LCValue } from "./parse/value.js";
@@ -35,10 +35,10 @@ export function buildPanes(
   if (values.length === 0) return result;
 
   const roles = values.map((value, i) => roleAt(values, i, signature));
-  result.detected = roles.map(structureKindOf);
   const cycleValue = values.find((_, i) => roles[i]?.kind === "cycle-pos");
   let cyclePos = typeof cycleValue === "number" ? cycleValue : undefined;
   const count = countOf(values, signature);
+  result.detected = roles.map((role, i) => detectedKindFor(structureKindOf(role), values[i] ?? null, signature?.params[i], i, count));
 
   values.forEach((value, i) => {
     const id = paneId(i);
@@ -87,11 +87,26 @@ function nothingDrawnCopy(values: readonly LCValue[], signature: Signature | nul
 }
 
 export function detectKinds(values: readonly string[], signature: Signature | null): Array<StructureKind | undefined> {
-  return values.map((raw, i) => {
+  const parsedValues = values.map((raw) => {
     const parsed = parseInputResult(raw);
-    const value = !parsed.error && parsed.values.length === 1 ? parsed.values[0] ?? null : null;
-    return structureKindOf(detectRole(signature?.params[i], value));
+    return !parsed.error && parsed.values.length === 1 ? parsed.values[0] ?? null : null;
   });
+  const count = countOf(parsedValues, signature);
+  return parsedValues.map((value, i) =>
+    detectedKindFor(structureKindOf(detectRole(signature?.params[i], value)), value, signature?.params[i], i, count),
+  );
+}
+
+function detectedKindFor(
+  kind: StructureKind | undefined,
+  value: LCValue,
+  param: SigParam | undefined,
+  index: number,
+  count: number | undefined,
+): StructureKind | undefined {
+  if (kind !== "graph") return kind;
+  const options = graphOptions(param, param?.name ?? `arg ${index + 1}`, count);
+  return isDirectedGraph(value, options) ? "directed-graph" : "undirected-graph";
 }
 
 function roleAt(values: readonly LCValue[], i: number, signature: Signature | null): Role {
@@ -140,5 +155,9 @@ function modelFor(
       return parseRandomList(value, title, id);
     case "graph":
       return parseGraph(value, id, graph);
+    case "directed-graph":
+      return parseGraph(value, id, { ...graph, directed: true });
+    case "undirected-graph":
+      return parseGraph(value, id, { ...graph, directed: false });
   }
 }

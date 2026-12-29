@@ -104,6 +104,7 @@ describe("SceneSvg matches Graphviz's own svg output", () => {
   it("draws directed, weighted and undirected graphs", () => {
     compare(modelOf("4\n[[1,0],[2,0],[3,1],[3,2]]", ["int", "List[List[int]]"]));
     compare(modelOf("[[2,1,1],[2,3,1],[3,4,1]]\n4\n2", ["List[List[int]]", "int", "int"], "graph"));
+    compare(modelOf("[[1,2],[0,3],[1,4],[2,3],[1,3]]", ["List[List[int]]"], "directed-graph"));
     compare(modelOf("[[2,4],[1,3],[2,4],[1,3]]", ["Node"]));
   });
 

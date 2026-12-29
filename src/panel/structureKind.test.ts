@@ -16,6 +16,8 @@ describe("structure kind labels", () => {
   it("prefers the override, then detection, then the unselected prompt", () => {
     expect(structureKindLabel("matrix", ["binary-tree"])).toBe("Grid");
     expect(structureKindLabel("graph", ["binary-tree"])).toBe("Graph");
+    expect(structureKindLabel("directed-graph", ["undirected-graph"])).toBe("Directed graph");
+    expect(structureKindLabel("undirected-graph", ["directed-graph"])).toBe("Undirected graph");
     expect(structureKindLabel(undefined, ["binary-tree", "linked-list"])).toBe("Binary tree + Linked list");
     expect(structureKindLabel(undefined, [undefined])).toBe("Structure");
     expect(structureKindLabel(undefined)).toBe("Structure");
@@ -28,7 +30,8 @@ describe("structure kind labels", () => {
       ["linked-list", "Linked list"],
       ["random-list", "Random pointer list"],
       ["matrix", "Grid"],
-      ["graph", "Graph"],
+      ["directed-graph", "Directed graph"],
+      ["undirected-graph", "Undirected graph"],
     ]);
   });
 });

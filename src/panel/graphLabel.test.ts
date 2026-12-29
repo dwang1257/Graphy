@@ -25,6 +25,11 @@ describe("graphLabel", () => {
     expect(graphLabel(panes("[[7,null],[13,0],[11,2]]", "random-list"))).toBe("Random pointer list, 3 nodes");
   });
 
+  it("distinguishes directed and undirected graphs", () => {
+    expect(graphLabel(panes("[[1,2],[0,3],[1,4],[2,3],[1,3]]", "directed-graph"))).toBe("Directed graph, 5 nodes");
+    expect(graphLabel(panes("[[1,2],[0,3],[1,4],[2,3],[1,3]]", "undirected-graph"))).toBe("Undirected graph, 5 nodes");
+  });
+
   it("prefixes each pane with its title when there are several", () => {
     expect(graphLabel(panes("[1,2,3]\n[4,5]"))).toBe("arg 1: Binary tree, 3 nodes; arg 2: Binary tree, 2 nodes");
   });

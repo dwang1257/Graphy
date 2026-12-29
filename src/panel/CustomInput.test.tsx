@@ -109,7 +109,8 @@ describe("CustomInput", () => {
       "Linked list",
       "Random pointer list",
       "Grid",
-      "Graph",
+      "Directed graph",
+      "Undirected graph",
     ]);
     expect([...selects[1]!.options][0]?.textContent).toBe("Auto");
     expect(selects[2]?.value).toBe("none");

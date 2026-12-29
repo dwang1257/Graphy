@@ -407,6 +407,8 @@ describe("loadOverrides", () => {
     const { localStore } = installChromeMock();
     localStore["graphy.overrides"] = {
       "two-sum": { kind: "matrix" },
+      "dag-problem": { kind: "directed-graph" },
+      "legacy-graph": { kind: "graph" },
       "bad-kind": { kind: "not-a-kind" },
       "bad-value": "binary-tree",
       "empty": {},
@@ -415,6 +417,8 @@ describe("loadOverrides", () => {
     const { loadOverrides } = await storage();
     await expect(loadOverrides()).resolves.toEqual({
       "two-sum": { kind: "matrix" },
+      "dag-problem": { kind: "directed-graph" },
+      "legacy-graph": { kind: "undirected-graph" },
     });
   });
 });

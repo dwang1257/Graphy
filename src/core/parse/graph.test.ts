@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GraphModel } from "../types.js";
-import { graphForm, graphLabel, isAdjacencyList, parseGraph } from "./graph.js";
+import { graphForm, graphLabel, isAdjacencyList, isDirectedGraph, parseGraph } from "./graph.js";
 
 function summary(model: GraphModel) {
   return {
@@ -98,6 +98,33 @@ describe("parseGraph", () => {
       edges: ["a0-a1"],
     });
     expect(summary(parseGraph([[1, 1, 0], [1, 1, 0], [0, 0, 1]], "a", { name: "isConnected" })).edges).toEqual(["a0-a1"]);
+  });
+
+  it("lets an explicit directed flag override edge-list and adjacency-list heuristics", () => {
+    expect(summary(parseGraph([[1, 2], [0, 3], [1, 4], [2, 3], [1, 3]], "a", { name: "edges", directed: true }))).toEqual({
+      directed: true,
+      nodes: ["a0:0", "a1:1", "a2:2", "a3:3", "a4:4"],
+      edges: ["a1>a2", "a0>a3", "a1>a4", "a2>a3", "a1>a3"],
+    });
+    expect(summary(parseGraph([[1, 0], [2, 0]], "a", { name: "prerequisites", directed: false }))).toEqual({
+      directed: false,
+      nodes: ["a0:0", "a1:1", "a2:2"],
+      edges: ["a1-a0", "a2-a0"],
+    });
+    expect(summary(parseGraph([[1, 2], [0], [0]], "a", { name: "graph", directed: true }))).toEqual({
+      directed: true,
+      nodes: ["a0:0", "a1:1", "a2:2"],
+      edges: ["a0>a1", "a0>a2", "a1>a0", "a2>a0"],
+    });
+    expect(summary(parseGraph([[1, 2], [3], [3], []], "a", { name: "graph", directed: false }))).toEqual({
+      directed: false,
+      nodes: ["a0:0", "a1:1", "a2:2", "a3:3"],
+      edges: ["a0-a1", "a0-a2", "a1-a3", "a2-a3"],
+    });
+    expect(isDirectedGraph([[1, 2], [0, 3]], { name: "edges" })).toBe(false);
+    expect(isDirectedGraph([[1, 2], [0, 3]], { name: "edges", directed: true })).toBe(true);
+    expect(isDirectedGraph([[1, 2], [3], [3], []], { name: "graph" })).toBe(true);
+    expect(isDirectedGraph([[1, 2], [0], [0]], { name: "graph" })).toBe(false);
   });
 
   it("matches labels the way the tracer prints them", () => {

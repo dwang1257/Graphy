@@ -6,7 +6,9 @@ function count(n: number, noun: string): string {
 
 function paneLabel(pane: Pane): string {
   const { model } = pane;
-  const kind = KIND_LABELS[model.kind];
+  const kind = model.kind === "graph"
+    ? KIND_LABELS[model.directed ? "directed-graph" : "undirected-graph"]
+    : KIND_LABELS[model.kind];
   if (model.matrix) {
     const rows = model.matrix.rows.length;
     const cols = model.matrix.rows[0]?.length ?? 0;

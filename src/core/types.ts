@@ -4,12 +4,26 @@ export type StructureKind =
   | "linked-list"
   | "random-list"
   | "matrix"
-  | "graph";
+  | "graph"
+  | "directed-graph"
+  | "undirected-graph";
 
-export const STRUCTURE_KINDS: readonly StructureKind[] = ["binary-tree", "nary-tree", "linked-list", "random-list", "matrix", "graph"];
+export const STRUCTURE_KINDS: readonly StructureKind[] = [
+  "binary-tree",
+  "nary-tree",
+  "linked-list",
+  "random-list",
+  "matrix",
+  "directed-graph",
+  "undirected-graph",
+];
+
+export function isGraphKind(kind: StructureKind | undefined): kind is "graph" | "directed-graph" | "undirected-graph" {
+  return kind === "graph" || kind === "directed-graph" || kind === "undirected-graph";
+}
 
 export function isStructureKind(value: unknown): value is StructureKind {
-  return typeof value === "string" && STRUCTURE_KINDS.includes(value as StructureKind);
+  return typeof value === "string" && (value === "graph" || STRUCTURE_KINDS.includes(value as StructureKind));
 }
 
 export type NodeRole = "normal" | "null" | "spine" | "root" | "terminal" | "title";
@@ -86,6 +100,8 @@ export const KIND_LABELS: Record<StructureKind, string> = {
   "random-list": "Random pointer list",
   matrix: "Grid",
   graph: "Graph",
+  "directed-graph": "Directed graph",
+  "undirected-graph": "Undirected graph",
 };
 
 export function visibleNodeCount(model: GraphModel): number {

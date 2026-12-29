@@ -201,7 +201,8 @@ function sanitizeOverrides(stored: unknown): Record<string, Override> {
   for (const [slug, raw] of Object.entries(asRecord(stored))) {
     if (!slug || slug.length > 128 || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const kind = "kind" in raw ? raw.kind : undefined;
-    if (isStructureKind(kind)) out[slug] = { kind };
+    if (kind === "graph") out[slug] = { kind: "undirected-graph" };
+    else if (isStructureKind(kind)) out[slug] = { kind };
   }
   return out;
 }
